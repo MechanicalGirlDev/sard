@@ -42,6 +42,9 @@ pub struct ButtonStyle {
     pub font_size: Option<f32>,
     /// Text attributes.
     pub text: TextStyle,
+    /// Corner radius (`None` = the style's control radius). Values past half the
+    /// height clamp to a pill.
+    pub radius: Option<f32>,
 }
 
 impl ButtonStyle {
@@ -58,6 +61,7 @@ impl ButtonStyle {
             border_hover: None,
             font_size: None,
             text: TextStyle::NORMAL,
+            radius: None,
         };
         match kind {
             ButtonKind::Normal => base,

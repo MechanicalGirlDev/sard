@@ -52,7 +52,9 @@ mod render_tests;
 mod visual_tests;
 
 pub use primitive::PrimitiveRenderer;
-pub use style::{linear_to_srgb, over, srgb, srgb_to_linear, with_alpha, Color, Palette, Style};
+pub use style::{
+    linear_to_srgb, over, srgb, srgb_to_linear, with_alpha, Color, Palette, Radii, Style,
+};
 pub use text::{TextBuilder, TextRenderer, TextStyle};
 
 #[cfg(feature = "window")]

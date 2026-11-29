@@ -140,8 +140,10 @@ impl Ui<'_> {
         } else {
             (p.sunken, p.text, p.line_hard)
         };
-        self.gui().paint_rect(r.rect, bg);
-        self.gui().paint_rect_outline(r.rect, 1.0, border);
+        self.gui()
+            .paint_rounded_rect(r.rect, style.radius.field, bg);
+        self.gui()
+            .paint_rounded_rect_outline(r.rect, style.radius.field, 1.0, border);
         let pos = Vec2::new(r.rect.min.x + 5.0, r.rect.center().y - measured.y * 0.5);
         self.gui().push_clip(r.rect.shrink2(Vec2::new(5.0, 0.0)));
         self.gui()

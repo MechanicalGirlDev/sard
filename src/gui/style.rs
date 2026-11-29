@@ -179,6 +179,35 @@ impl Palette {
     };
 }
 
+/// Corner radii by role, in logical pixels. All zero (square corners) by default.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Radii {
+    /// Buttons, icon buttons and menu titles.
+    pub control: f32,
+    /// Text inputs, number fields and combo boxes.
+    pub field: f32,
+    /// Checkbox boxes.
+    pub check: f32,
+    /// Hovered and selected rows (trees, combo items).
+    pub row: f32,
+    /// Popups, menus, tooltips and modals.
+    pub popup: f32,
+}
+
+impl Radii {
+    /// Every radius multiplied by `k`.
+    #[must_use]
+    pub fn scaled(self, k: f32) -> Self {
+        Self {
+            control: self.control * k,
+            field: self.field * k,
+            check: self.check * k,
+            row: self.row * k,
+            popup: self.popup * k,
+        }
+    }
+}
+
 /// Sizes and palette. Sizes are in logical pixels on a 4 px grid; the 20 px row is the
 /// density reference (see [`Style::scaled`] for HiDPI).
 #[derive(Debug, Clone, PartialEq)]
@@ -217,6 +246,8 @@ pub struct Style {
     pub status_height: f32,
     /// Seconds before a tooltip appears.
     pub tooltip_delay: f32,
+    /// Corner radii by role.
+    pub radius: Radii,
     /// Colours.
     pub palette: Palette,
 }
@@ -241,6 +272,7 @@ impl Default for Style {
             toolbar_height: 28.0,
             status_height: 22.0,
             tooltip_delay: 0.45,
+            radius: Radii::default(),
             palette: Palette::DARK,
         }
     }
@@ -268,6 +300,7 @@ impl Style {
             toolbar_height: self.toolbar_height * k,
             status_height: self.status_height * k,
             tooltip_delay: self.tooltip_delay,
+            radius: self.radius.scaled(k),
             palette: self.palette,
         }
     }

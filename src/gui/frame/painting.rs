@@ -69,6 +69,51 @@ impl Gui {
         l.draw_rect(x + w - thickness, y, thickness, h, color);
     }
 
+    /// Filled rectangle with rounded corners; `radius` <= 0 is [`Self::paint_rect`].
+    pub fn paint_rounded_rect(&mut self, rect: Rect, radius: f32, color: Color) {
+        if radius <= 0.0 {
+            return self.paint_rect(rect, color);
+        }
+        if color[3] <= 0.0 || rect.is_empty() {
+            return;
+        }
+        self.layers[self.layer].draw_rounded_rect(
+            rect.x(),
+            rect.y(),
+            rect.width(),
+            rect.height(),
+            radius,
+            0.0,
+            color,
+        );
+    }
+
+    /// Rounded rectangle outline drawn inside `rect`; `radius` <= 0 is
+    /// [`Self::paint_rect_outline`].
+    pub fn paint_rounded_rect_outline(
+        &mut self,
+        rect: Rect,
+        radius: f32,
+        thickness: f32,
+        color: Color,
+    ) {
+        if radius <= 0.0 {
+            return self.paint_rect_outline(rect, thickness, color);
+        }
+        if color[3] <= 0.0 || rect.is_empty() || thickness <= 0.0 {
+            return;
+        }
+        self.layers[self.layer].draw_rounded_rect(
+            rect.x(),
+            rect.y(),
+            rect.width(),
+            rect.height(),
+            radius,
+            thickness,
+            color,
+        );
+    }
+
     /// Line segment.
     pub fn paint_line(&mut self, a: Vec2, b: Vec2, thickness: f32, color: Color) {
         self.layers[self.layer].draw_line(a.x, a.y, b.x, b.y, thickness, color);
@@ -117,10 +162,13 @@ impl Gui {
     /// A soft drop shadow under `rect` (a few translucent rings, no blur pass).
     pub fn paint_shadow(&mut self, rect: Rect, offset: Vec2, spread: f32, alpha: f32) {
         let steps = 4;
+        let radius = self.style.radius.popup;
         for i in 0..steps {
             let t = (i + 1) as f32 / steps as f32;
-            let r = rect.translate(offset).expand(spread * (1.0 - t));
-            self.paint_rect(r, [0.0, 0.0, 0.0, alpha * t / steps as f32]);
+            let grow = spread * (1.0 - t);
+            let r = rect.translate(offset).expand(grow);
+            let corner = if radius > 0.0 { radius + grow } else { 0.0 };
+            self.paint_rounded_rect(r, corner, [0.0, 0.0, 0.0, alpha * t / steps as f32]);
         }
     }
 
@@ -142,6 +190,28 @@ impl Gui {
         );
     }
 
+    /// Fill a rect reserved with [`Self::reserve_rect`] with rounded corners.
+    pub fn fill_reserved_rounded(
+        &mut self,
+        handle: (usize, usize),
+        rect: Rect,
+        radius: f32,
+        color: Color,
+    ) {
+        if radius <= 0.0 {
+            return self.fill_reserved(handle, rect, color);
+        }
+        self.layers[handle.0].set_reserved_rounded_rect(
+            handle.1,
+            rect.x(),
+            rect.y(),
+            rect.width(),
+            rect.height(),
+            radius,
+            color,
+        );
+    }
+
     pub(super) fn draw_tooltip(&mut self) {
         let Some((text, at)) = self.tooltip.take() else {
             return;
@@ -158,8 +228,8 @@ impl Gui {
             pos.y = (at.y - size.y - 4.0).max(0.0);
         }
         let rect = Rect::from_min_size(pos, size);
-        self.paint_rect(rect, style.palette.header);
-        self.paint_rect_outline(rect, 1.0, style.palette.line_hard);
+        self.paint_rounded_rect(rect, style.radius.popup, style.palette.header);
+        self.paint_rounded_rect_outline(rect, style.radius.popup, 1.0, style.palette.line_hard);
         self.paint_text(
             &text,
             pos + Vec2::splat(style.padding),

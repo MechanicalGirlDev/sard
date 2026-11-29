@@ -30,8 +30,10 @@ impl Ui<'_> {
         } else {
             (p.sunken, p.text, p.line_hard)
         };
-        self.gui().paint_rect(r.rect, bg);
-        self.gui().paint_rect_outline(r.rect, 1.0, border);
+        self.gui()
+            .paint_rounded_rect(r.rect, style.radius.field, bg);
+        self.gui()
+            .paint_rounded_rect_outline(r.rect, style.radius.field, 1.0, border);
         let measured = self.gui().measure(shown, style.font_size);
         let pos = Vec2::new(r.rect.min.x + 5.0, r.rect.center().y - measured.y * 0.5);
         self.gui().push_clip(r.rect.shrink2(Vec2::new(4.0, 0.0)));
@@ -99,7 +101,8 @@ impl Ui<'_> {
         let r = self.allocate_response(size, Sense::CLICK, id);
         let enabled = self.enabled();
         if r.hovered && enabled {
-            self.gui().paint_rect(r.rect, p.accent_bg);
+            self.gui()
+                .paint_rounded_rect(r.rect, style.radius.row, p.accent_bg);
             self.gui().set_cursor(Cursor::Pointer);
         }
         let fg = if enabled { p.text } else { p.text_disabled };
@@ -151,9 +154,14 @@ impl Ui<'_> {
         self.gui().register_popup(rect);
         self.gui()
             .paint_shadow(rect, Vec2::new(0.0, 6.0), 12.0, 0.35);
-        self.gui().paint_rect(rect, style.palette.popup);
         self.gui()
-            .paint_rect_outline(rect, 1.0, style.palette.line_hard);
+            .paint_rounded_rect(rect, style.radius.popup, style.palette.popup);
+        self.gui().paint_rounded_rect_outline(
+            rect,
+            style.radius.popup,
+            1.0,
+            style.palette.line_hard,
+        );
         let inner = rect.shrink(3.0);
         let enabled = self.enabled();
         {

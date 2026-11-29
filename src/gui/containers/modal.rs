@@ -23,8 +23,8 @@ pub fn modal<R>(
     let rect = Rect::from_min_size(((win - size) * 0.5).round(), size);
     gui.register_modal_rect(rect);
     gui.paint_shadow(rect, Vec2::new(0.0, 10.0), 28.0, 0.45);
-    gui.paint_rect(rect, style.palette.popup);
-    gui.paint_rect_outline(rect, 1.0, style.palette.line_hard);
+    gui.paint_rounded_rect(rect, style.radius.popup, style.palette.popup);
+    gui.paint_rounded_rect_outline(rect, style.radius.popup, 1.0, style.palette.line_hard);
     let inner = rect.shrink2(Vec2::new(12.0, 10.0));
     let result = {
         let mut ui = Ui::new(gui, id.with("modal"), inner);

@@ -13,6 +13,8 @@ pub struct Vertex {
     pub uv: [f32; 2],
     pub color: [f32; 4],
     pub mode: u32,
+    /// Mode 2 only: half width, half height, corner radius, stroke width.
+    pub params: [f32; 4],
 }
 
 /// A contiguous run of vertices sharing one scissor (clip) rectangle.

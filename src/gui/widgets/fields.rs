@@ -80,8 +80,10 @@ impl Ui<'_> {
         } else {
             (p.sunken, p.line_hard)
         };
-        self.gui().paint_rect(r.rect, bg);
-        self.gui().paint_rect_outline(r.rect, 1.0, border);
+        self.gui()
+            .paint_rounded_rect(r.rect, style.radius.field, bg);
+        self.gui()
+            .paint_rounded_rect_outline(r.rect, style.radius.field, 1.0, border);
         let inner = r.rect.shrink2(Vec2::new(pad, 0.0));
         let measured = self.gui().measure_styled(text, style.font_size, ts);
         let y = r.rect.center().y - measured.y.max(style.font_size * 1.2) * 0.5;

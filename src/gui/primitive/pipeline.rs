@@ -91,6 +91,11 @@ impl PrimitiveRenderer {
                                 shader_location: 3,
                                 format: wgpu::VertexFormat::Uint32,
                             },
+                            wgpu::VertexAttribute {
+                                offset: 36,
+                                shader_location: 4,
+                                format: wgpu::VertexFormat::Float32x4,
+                            },
                         ],
                     })],
                     compilation_options: wgpu::PipelineCompilationOptions::default(),
