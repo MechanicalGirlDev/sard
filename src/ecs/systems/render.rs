@@ -3,7 +3,9 @@
 //! Extracts rendering data from the ECS World and issues draw calls.
 
 use crate::context::WgpuContext;
-use crate::ecs::components::rendering::{CameraComponent, LightComponent, MeshRenderer, Visible};
+use crate::ecs::components::rendering::{
+    CameraComponent, LightComponent, MaterialResource, MeshRenderer, Visible,
+};
 use crate::ecs::components::transform::GlobalTransform;
 use crate::renderer::light::{Light, LightType, LightUniforms};
 use crate::renderer::viewer::Camera;
@@ -82,7 +84,7 @@ fn collect_lights(world: &hecs::World) -> Vec<EcsLight> {
 
 /// Pre-collected draw command with owned Arc handles.
 struct DrawCommand {
-    material: Arc<dyn crate::ecs::bridge::MaterialResource>,
+    material: Arc<dyn MaterialResource>,
     mesh: Arc<dyn crate::renderer::geometry::Geometry + Send + Sync>,
     global_transform: glam::Mat4,
 }

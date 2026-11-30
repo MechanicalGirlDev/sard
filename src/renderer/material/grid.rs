@@ -4,6 +4,7 @@ use crate::context::WgpuContext;
 use crate::core::buffer::RawUniformBuffer;
 use crate::core::pipeline::{PipelineBuilder, Vertex};
 use crate::core::render_states::{BlendState, CullState, DepthState};
+use crate::renderer::geometry::Geometry;
 use crate::renderer::viewer::{CameraUniform, Viewer};
 
 /// Grid material for rendering a ground grid.
@@ -75,6 +76,17 @@ impl GridMaterial {
     pub fn update_camera(&self, ctx: &WgpuContext, viewer: &dyn Viewer) {
         let camera_uniform = CameraUniform::from_viewer(viewer);
         self.camera_buffer.write(ctx, &camera_uniform);
+    }
+
+    /// Draw the indexed ground mesh using the current camera uniform.
+    pub(crate) fn draw(&self, pass: &mut wgpu::RenderPass<'_>, mesh: &impl Geometry) {
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, &self.camera_bind_group, &[]);
+        pass.set_vertex_buffer(0, mesh.vertex_buffer().slice());
+        if let Some(indices) = mesh.index_buffer() {
+            pass.set_index_buffer(indices.slice(), indices.format());
+            pass.draw_indexed(0..mesh.draw_count(), 0, 0..1);
+        }
     }
 
     /// Get the pipeline.

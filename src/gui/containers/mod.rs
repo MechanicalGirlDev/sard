@@ -1,5 +1,4 @@
-//! Container widgets on [`Ui`]: scroll areas, collapsing headers, frames, trees, tables,
-//! modals.
+//! Container widgets on [`Ui`]: collapsing headers, frames, trees, tables, and modals.
 
 use glam::Vec2;
 
@@ -21,7 +20,6 @@ pub struct TreeResponse {
 }
 
 mod modal;
-mod scroll;
 mod sections;
 mod table;
 mod tree;

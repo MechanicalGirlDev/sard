@@ -9,8 +9,8 @@ use crate::window::event::MouseButton;
 /// scrolls upward and resumes when they return to the bottom.
 #[derive(Debug, Clone, Default)]
 pub struct ScrollState {
-    pub(super) offset: f32,
-    pub(super) content_height: f32,
+    offset: f32,
+    content_height: f32,
     follow_end: bool,
 }
 
@@ -39,7 +39,7 @@ impl ScrollState {
         self.follow_end
     }
 
-    pub(super) fn begin(&mut self, ui: &mut Ui<'_>, id: Id, area: Rect) -> Rect {
+    fn begin(&mut self, ui: &mut Ui<'_>, id: Id, area: Rect) -> Rect {
         let max = (self.content_height - area.height()).max(0.0);
         self.offset = if self.follow_end {
             max
@@ -87,7 +87,7 @@ impl ScrollState {
         content
     }
 
-    pub(super) fn measure(&mut self, content_height: f32, viewport_height: f32) -> f32 {
+    fn measure(&mut self, content_height: f32, viewport_height: f32) -> f32 {
         let previous = self.offset;
         self.content_height = content_height.max(0.0);
         let max = (self.content_height - viewport_height).max(0.0);
@@ -99,7 +99,7 @@ impl ScrollState {
         previous - self.offset
     }
 
-    pub(super) fn paint_scrollbar(&self, ui: &mut Ui<'_>, area: Rect) {
+    fn paint_scrollbar(&self, ui: &mut Ui<'_>, area: Rect) {
         let max = (self.content_height - area.height()).max(0.0);
         let width = ui.style().scrollbar.min(area.width()).max(0.0);
         let (_, track) = area.split_right(width);
@@ -142,6 +142,7 @@ pub struct ScrollRegions {
     pub footer: Rect,
 }
 
+mod measured;
 mod panel;
 mod virtual_rows;
 

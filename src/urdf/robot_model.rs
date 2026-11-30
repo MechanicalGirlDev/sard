@@ -325,13 +325,7 @@ impl RobotModel {
     ) {
         // Render grid first
         self.grid_material.update_camera(ctx, viewer);
-        render_pass.set_pipeline(self.grid_material.pipeline());
-        render_pass.set_bind_group(0, self.grid_material.camera_bind_group(), &[]);
-        render_pass.set_vertex_buffer(0, self.grid_mesh.vertex_buffer().slice());
-        if let Some(index_buffer) = self.grid_mesh.index_buffer() {
-            render_pass.set_index_buffer(index_buffer.slice(), index_buffer.format());
-            render_pass.draw_indexed(0..self.grid_mesh.draw_count(), 0, 0..1);
-        }
+        self.grid_material.draw(render_pass, &self.grid_mesh);
 
         // Render robot links
         for link in &self.links {
@@ -365,11 +359,11 @@ impl RobotModel {
         _format: wgpu::TextureFormat,
     ) -> anyhow::Result<hecs::Entity> {
         use crate::ecs::components::rendering::{
-            FrustumCullable, MaterialHandle, MeshHandle, MeshRenderer, Visible,
+            FrustumCullable, MaterialHandle, MaterialResource, MeshHandle, MeshRenderer, Visible,
         };
         use crate::ecs::components::transform::{Children, GlobalTransform, Parent, Transform};
 
-        let material_arc: Arc<dyn crate::ecs::bridge::MaterialResource> = Arc::new(self.material);
+        let material_arc: Arc<dyn MaterialResource> = Arc::new(self.material);
 
         let mut link_entities: HashMap<String, hecs::Entity> = HashMap::new();
 

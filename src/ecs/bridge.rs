@@ -10,13 +10,7 @@ use crate::renderer::geometry::Geometry;
 use crate::renderer::material::Material;
 use crate::renderer::object::Gm;
 
-/// Marker trait for materials that can be shared in the ECS via Arc.
-///
-/// Existing Material implementations using wgpu types (RenderPipeline, BindGroup, Buffer)
-/// are all Send + Sync, so this blanket impl covers them automatically.
-pub trait MaterialResource: Material + Send + Sync {}
-
-impl<T: Material + Send + Sync> MaterialResource for T {}
+pub use super::components::rendering::MaterialResource;
 
 /// Spawn a `Gm<G, M>` as an ECS entity.
 ///

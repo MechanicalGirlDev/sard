@@ -182,12 +182,6 @@ impl Gui {
         self.time
     }
 
-    /// The top-level [`Ui`](super::Ui) covering the whole window.
-    pub fn root(&mut self) -> super::Ui<'_> {
-        let rect = Rect::from_min_size(Vec2::ZERO, self.size);
-        super::Ui::new(self, Id::ROOT, rect)
-    }
-
     /// Whether the pointer is over (or captured by) any widget this frame. A 3D viewport
     /// underneath the UI should ignore pointer input when this is set.
     pub fn wants_pointer(&self) -> bool {
