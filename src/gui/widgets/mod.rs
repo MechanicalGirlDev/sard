@@ -1,8 +1,9 @@
 //! Leaf widgets on [`Ui`].
 //!
 //! The look follows an instrument-panel convention: 20 px text rows, 22 px controls,
-//! square corners, no bevels. Depth is surface brightness plus a 1 px line; the only hues
-//! are the accent (selection / ON), danger and ok.
+//! square corners by default (per-role radii in [`Style::radius`](crate::gui::Style)), no
+//! bevels. Depth is surface brightness plus a 1 px line; the only hues are the accent
+//! (selection / ON), danger and ok.
 
 use glam::Vec2;
 

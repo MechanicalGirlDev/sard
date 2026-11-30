@@ -46,10 +46,13 @@ impl Ui<'_> {
         self.gui().set_scalar(id, if open { 1.0 } else { -1.0 });
         let p = style.palette;
         if selected {
-            self.gui().paint_rect(row, p.accent_bg);
-            self.gui().paint_rect_outline(row, 1.0, p.accent);
+            self.gui()
+                .paint_rounded_rect(row, style.radius.row, p.accent_bg);
+            self.gui()
+                .paint_rounded_rect_outline(row, style.radius.row, 1.0, p.accent);
         } else if r.hovered || c.hovered {
-            self.gui().paint_rect(row, p.row_hover);
+            self.gui()
+                .paint_rounded_rect(row, style.radius.row, p.row_hover);
         }
         if !leaf {
             let glyph = if open { "▾" } else { "▸" };

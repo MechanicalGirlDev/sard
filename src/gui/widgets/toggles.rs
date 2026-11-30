@@ -23,10 +23,13 @@ impl Ui<'_> {
             Vec2::splat(box_size),
         );
         if !enabled {
-            self.gui().paint_rect(bx, p.background);
-            self.gui().paint_rect_outline(bx, 1.0, p.line);
+            self.gui()
+                .paint_rounded_rect(bx, style.radius.check, p.background);
+            self.gui()
+                .paint_rounded_rect_outline(bx, style.radius.check, 1.0, p.line);
         } else if *value {
-            self.gui().paint_rect(bx, p.accent);
+            self.gui()
+                .paint_rounded_rect(bx, style.radius.check, p.accent);
             // Check mark: two strokes.
             let c = bx.center();
             let k = box_size / 11.0;
@@ -43,8 +46,10 @@ impl Ui<'_> {
                 p.text_on_accent,
             );
         } else {
-            self.gui().paint_rect(bx, p.sunken);
-            self.gui().paint_rect_outline(bx, 1.0, p.line_hard);
+            self.gui()
+                .paint_rounded_rect(bx, style.radius.check, p.sunken);
+            self.gui()
+                .paint_rounded_rect_outline(bx, style.radius.check, 1.0, p.line_hard);
         }
         if !text.is_empty() {
             let pos = Vec2::new(bx.max.x + gap, r.rect.center().y - measured.y * 0.5);

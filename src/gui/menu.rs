@@ -95,6 +95,8 @@ impl Ui<'_> {
     pub fn menu(&mut self, title: &str, add: impl FnOnce(&mut Menu<'_, '_>)) {
         let style = self.style().clone();
         let p = style.palette;
+        let radius = style.radius.control;
+        let popup_radius = style.radius.popup;
         let id = self.make_id(("menu", title));
         let bar_id = self.id();
         let m = self.gui().measure(title, style.font_size);
@@ -116,11 +118,13 @@ impl Ui<'_> {
         let open = self.gui().is_open(id);
         // Title: transparent; hover = raised + border; open = accent tint + accent border.
         if open {
-            self.gui().paint_rect(r.rect, p.accent_bg);
-            self.gui().paint_rect_outline(r.rect, 1.0, p.accent);
+            self.gui().paint_rounded_rect(r.rect, radius, p.accent_bg);
+            self.gui()
+                .paint_rounded_rect_outline(r.rect, radius, 1.0, p.accent);
         } else if r.hovered {
-            self.gui().paint_rect(r.rect, p.raised);
-            self.gui().paint_rect_outline(r.rect, 1.0, p.line);
+            self.gui().paint_rounded_rect(r.rect, radius, p.raised);
+            self.gui()
+                .paint_rounded_rect_outline(r.rect, radius, 1.0, p.line);
         }
         if r.hovered {
             self.gui().set_cursor(Cursor::Pointer);
@@ -167,17 +171,22 @@ impl Ui<'_> {
                 Rect::from_min_size(rect.min, Vec2::new(width, used.y + 2.0 + POPUP_PAD * 2.0));
             for (i, h) in shadow.into_iter().enumerate() {
                 let t = (i + 1) as f32 / 3.0;
-                self.gui().fill_reserved(
+                let spread = 12.0 * (1.0 - t);
+                self.gui().fill_reserved_rounded(
                     h,
-                    outer
-                        .translate(Vec2::new(0.0, 6.0))
-                        .expand(12.0 * (1.0 - t)),
+                    outer.translate(Vec2::new(0.0, 6.0)).expand(spread),
+                    popup_radius + spread,
                     [0.0, 0.0, 0.0, 0.12 * t],
                 );
             }
+            self.gui().fill_reserved_rounded(
+                border,
+                outer.expand(1.0),
+                popup_radius + 1.0,
+                p.line_hard,
+            );
             self.gui()
-                .fill_reserved(border, outer.expand(1.0), p.line_hard);
-            self.gui().fill_reserved(handle, outer, p.popup);
+                .fill_reserved_rounded(handle, outer, popup_radius, p.popup);
             self.gui().register_popup(outer.expand(1.0));
             if let Some(paint) = paint {
                 self.gui().finish_anchored_popup_paint(paint);

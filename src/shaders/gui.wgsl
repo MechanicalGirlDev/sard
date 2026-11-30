@@ -3,6 +3,7 @@ struct VertexInput {
     @location(1) uv: vec2<f32>,
     @location(2) color: vec4<f32>,
     @location(3) mode: u32,
+    @location(4) params: vec4<f32>,
 };
 
 struct VertexOutput {
@@ -10,6 +11,7 @@ struct VertexOutput {
     @location(0) uv: vec2<f32>,
     @location(1) color: vec4<f32>,
     @location(2) @interpolate(flat) mode: u32,
+    @location(3) @interpolate(flat) params: vec4<f32>,
 };
 
 struct ScreenSize {
@@ -31,6 +33,7 @@ fn vs_main(input: VertexInput) -> VertexOutput {
     output.uv = input.uv;
     output.color = input.color;
     output.mode = input.mode;
+    output.params = input.params;
 
     return output;
 }
@@ -44,6 +47,22 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
         }
         // Simple AA
         let alpha = 1.0 - smoothstep(0.48, 0.5, dist);
+        return vec4<f32>(input.color.rgb, input.color.a * alpha);
+    }
+    if (input.mode == 2u) {
+        // Rounded rect: uv is the pixel offset from the centre, params =
+        // (half width, half height, corner radius, stroke width; 0 = filled).
+        let half = input.params.xy;
+        let r = min(input.params.z, min(half.x, half.y));
+        let q = abs(input.uv) - half + vec2<f32>(r, r);
+        let d = length(max(q, vec2<f32>(0.0, 0.0))) + min(max(q.x, q.y), 0.0) - r;
+        var alpha = clamp(0.5 - d, 0.0, 1.0);
+        if (input.params.w > 0.0) {
+            alpha = alpha * clamp(d + input.params.w + 0.5, 0.0, 1.0);
+        }
+        if (alpha <= 0.0) {
+            discard;
+        }
         return vec4<f32>(input.color.rgb, input.color.a * alpha);
     }
     return input.color;

@@ -106,3 +106,48 @@ fn long_heading_ellipsizes_without_painting_outside_its_row() -> anyhow::Result<
     }
     Ok(())
 }
+
+#[test]
+fn rounded_rect_clears_corners_and_strokes_only_the_edge() -> anyhow::Result<()> {
+    let ctx = WgpuContext::new_blocking(None)?;
+    let format = wgpu::TextureFormat::Rgba8Unorm;
+    let (w, h) = (96_u32, 48_u32);
+    let target = OffscreenTarget::new(&ctx, w, h, format);
+    let mut prims = super::PrimitiveRenderer::new(&ctx, format);
+    // Filled 40x40 rect with r = 12 at (4, 4); 40x40 outline (2 px) at (52, 4).
+    prims.draw_rounded_rect(4.0, 4.0, 40.0, 40.0, 12.0, 0.0, [1.0, 1.0, 1.0, 1.0]);
+    prims.draw_rounded_rect(52.0, 4.0, 40.0, 40.0, 12.0, 2.0, [1.0, 1.0, 1.0, 1.0]);
+    prims.prepare(&ctx, w, h);
+    target
+        .target(&ctx)
+        .clear(ClearState::color([0.0, 0.0, 0.0, 1.0]));
+    let mut encoder = ctx.create_encoder(Some("rounded rect"));
+    {
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("rounded rect"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: target.view(),
+                resolve_target: None,
+                depth_slice: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            ..Default::default()
+        });
+        prims.render(&mut pass);
+    }
+    ctx.submit([encoder.finish()]);
+    let pixels = target.read_pixels(&ctx);
+    let red = |x: u32, y: u32| pixels[((y * w + x) * 4) as usize];
+    // Filled: corner cleared, edge midpoint and centre covered.
+    anyhow::ensure!(red(5, 5) == 0, "filled corner must be transparent");
+    anyhow::ensure!(red(24, 5) == 255, "filled top edge must be covered");
+    anyhow::ensure!(red(24, 24) == 255, "filled centre must be covered");
+    // Outline: corner cleared, edge covered, interior left empty.
+    anyhow::ensure!(red(53, 5) == 0, "outline corner must be transparent");
+    anyhow::ensure!(red(72, 5) == 255, "outline top edge must be covered");
+    anyhow::ensure!(red(72, 24) == 0, "outline interior must stay empty");
+    Ok(())
+}

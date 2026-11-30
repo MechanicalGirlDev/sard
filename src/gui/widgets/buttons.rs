@@ -40,9 +40,11 @@ impl Ui<'_> {
         } else {
             (bs.bg, bs.fg, bs.border)
         };
-        self.gui().paint_rect(r.rect, bg);
+        let radius = bs.radius.unwrap_or(style.radius.control);
+        self.gui().paint_rounded_rect(r.rect, radius, bg);
         if let Some(b) = border {
-            self.gui().paint_rect_outline(r.rect, 1.0, b);
+            self.gui()
+                .paint_rounded_rect_outline(r.rect, radius, 1.0, b);
         }
         let pos = r.rect.min + (r.rect.size() - measured) * 0.5;
         self.gui().paint_text_styled(text, pos, font, fg, bs.text);
@@ -87,8 +89,10 @@ impl Ui<'_> {
         } else {
             (p.raised, p.text, p.line)
         };
-        self.gui().paint_rect(r.rect, bg);
-        self.gui().paint_rect_outline(r.rect, 1.0, border);
+        let radius = style.radius.control;
+        self.gui().paint_rounded_rect(r.rect, radius, bg);
+        self.gui()
+            .paint_rounded_rect_outline(r.rect, radius, 1.0, border);
         let inner = r.rect.shrink((side - 16.0).max(0.0) * 0.5);
         paint(self, inner, fg);
         if r.hovered && enabled {
