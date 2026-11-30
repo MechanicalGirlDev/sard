@@ -4,14 +4,18 @@ use std::sync::Arc;
 
 use glam::Vec3;
 
-use crate::renderer::light::LightType;
-use crate::renderer::viewer::Camera;
-
-use super::super::bridge::MaterialResource;
 use crate::renderer::geometry::Geometry;
+use crate::renderer::light::LightType;
+use crate::renderer::material::Material;
+use crate::renderer::viewer::Camera;
 
 /// Shared mesh resource handle.
 pub struct MeshHandle(pub Arc<dyn Geometry + Send + Sync>);
+
+/// Material that can be shared across ECS rendering components.
+pub trait MaterialResource: Material + Send + Sync {}
+
+impl<T: Material + Send + Sync> MaterialResource for T {}
 
 /// Shared material resource handle.
 pub struct MaterialHandle(pub Arc<dyn MaterialResource>);

@@ -1,4 +1,12 @@
-use super::{Dir, Id, Rect, Ui, Vec2};
+use super::{Dir, Gui, Id, Rect, Ui, Vec2};
+
+impl Gui {
+    /// The top-level [`Ui`] covering the whole window.
+    pub fn root(&mut self) -> Ui<'_> {
+        let rect = Rect::from_min_size(Vec2::ZERO, self.size());
+        Ui::new(self, Id::ROOT, rect)
+    }
+}
 
 impl Ui<'_> {
     /// A child `Ui` over `rect` with the given direction. Its used size is **not** fed

@@ -1,5 +1,5 @@
-use super::{Dir, Id, Rect, Ui, Vec2};
-use crate::gui::ScrollState;
+use super::{Id, Rect, ScrollState, Ui, Vec2};
+use crate::gui::Dir;
 
 impl Ui<'_> {
     /// A measured scroll region whose offset persists in the GUI context.
@@ -11,9 +11,11 @@ impl Ui<'_> {
         add: impl FnOnce(&mut Ui<'_>) -> R,
     ) -> R {
         let id = self.make_id(("scroll", id_source));
-        let mut state = ScrollState::default();
-        state.offset = self.gui().scalar(id);
-        state.content_height = self.gui().scalar(id.with("content_h"));
+        let mut state = ScrollState {
+            offset: self.gui().scalar(id),
+            content_height: self.gui().scalar(id.with("content_h")),
+            ..ScrollState::default()
+        };
         let h = height.unwrap_or_else(|| self.available_height()).max(0.0);
         let area = self.allocate_row(h);
         let result = self.scroll_content(id, area, &mut state, add);
@@ -23,7 +25,7 @@ impl Ui<'_> {
         result
     }
 
-    pub(crate) fn scroll_content<R>(
+    pub(super) fn scroll_content<R>(
         &mut self,
         id: Id,
         area: Rect,
