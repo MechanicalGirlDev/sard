@@ -62,6 +62,28 @@ impl Ui<'_> {
         selected: bool,
         paint: impl FnOnce(&mut Ui<'_>, Rect, Color),
     ) -> Response {
+        self.icon_button_impl(id_source, selected, false, paint)
+    }
+
+    /// An icon button without a rest surface or border, for use in command bars.
+    /// A selected button uses a neutral selected surface; a disabled button only
+    /// dims the glyph.
+    pub fn subtle_icon_button(
+        &mut self,
+        id_source: impl core::hash::Hash,
+        selected: bool,
+        paint: impl FnOnce(&mut Ui<'_>, Rect, Color),
+    ) -> Response {
+        self.icon_button_impl(id_source, selected, true, paint)
+    }
+
+    fn icon_button_impl(
+        &mut self,
+        id_source: impl core::hash::Hash,
+        selected: bool,
+        subtle: bool,
+        paint: impl FnOnce(&mut Ui<'_>, Rect, Color),
+    ) -> Response {
         let style = self.style().clone();
         let side = style.control_height;
         let size = self.resolve_size(Vec2::splat(side));
@@ -70,7 +92,18 @@ impl Ui<'_> {
         let p = &style.palette;
         let enabled = self.enabled();
         let pressed = self.gui().is_active(id) && self.gui().mouse_down(crate::MouseButton::Left);
-        let (bg, fg, border) = if !enabled {
+        let clear = [0.0; 4];
+        let (bg, fg, border) = if subtle {
+            if !enabled {
+                (clear, p.text_disabled, clear)
+            } else if selected || pressed {
+                (p.raised_active, p.text, clear)
+            } else if r.hovered {
+                (p.raised_hover, p.text, clear)
+            } else {
+                (clear, p.text_dim, clear)
+            }
+        } else if !enabled {
             (p.background, p.text_disabled, p.line)
         } else if selected {
             (
