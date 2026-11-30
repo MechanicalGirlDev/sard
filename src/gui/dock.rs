@@ -678,9 +678,10 @@ impl Ui<'_> {
                         (rel.y, Side::Top),
                         (1.0 - rel.y, Side::Bottom),
                     ];
-                    let (nearest, side) = edges
-                        .into_iter()
-                        .fold(edges[0], |a, b| if b.0 < a.0 { b } else { a });
+                    let (nearest, side) =
+                        edges
+                            .into_iter()
+                            .fold(edges[0], |a, b| if b.0 < a.0 { b } else { a });
                     if nearest >= q {
                         DropTarget::Tabs(pl.id)
                     } else {

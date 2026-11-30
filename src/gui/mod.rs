@@ -53,18 +53,18 @@ mod visual_tests;
 
 pub use primitive::PrimitiveRenderer;
 pub use style::{
-    Color, Palette, Radii, Style, linear_to_srgb, over, srgb, srgb_to_linear, with_alpha,
+    linear_to_srgb, over, srgb, srgb_to_linear, with_alpha, Color, Palette, Radii, Style,
 };
 pub use text::{TextBuilder, TextRenderer, TextStyle};
 
 #[cfg(feature = "window")]
 pub use builder::Ui;
 #[cfg(feature = "window")]
-pub use containers::{TreeResponse, modal, paint_chevron};
+pub use containers::{modal, paint_chevron, TreeResponse};
 #[cfg(feature = "window")]
 pub use dock::{DockNode, DockPanels, DockResponse, DockTabStyle, DockTree, DropTarget, Side};
 #[cfg(feature = "window")]
-pub use frame::{Gui, LAYER_BASE, LAYER_POPUP, LAYERS};
+pub use frame::{Gui, LAYERS, LAYER_BASE, LAYER_POPUP};
 #[cfg(feature = "window")]
 pub use menu::Menu;
 #[cfg(feature = "window")]
