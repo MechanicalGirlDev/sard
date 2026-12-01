@@ -495,6 +495,30 @@ pub struct DockResponse {
     pub tabs: Vec<(String, Rect)>,
 }
 
+/// Dock tab appearance in pixels in the caller's UI coordinate space.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DockTabStyle {
+    /// Padding on each side of the label.
+    pub horizontal_padding: f32,
+    /// Thickness of the active tab's accent indicator.
+    pub indicator_thickness: f32,
+    /// Use the top instead of the bottom edge for the active indicator.
+    pub indicator_on_top: bool,
+    /// Draw one-pixel rules under the strip and between tabs.
+    pub rules: bool,
+}
+
+impl Default for DockTabStyle {
+    fn default() -> Self {
+        Self {
+            horizontal_padding: 10.0,
+            indicator_thickness: 2.0,
+            indicator_on_top: false,
+            rules: true,
+        }
+    }
+}
+
 /// Placement of one group, computed during layout.
 struct Placed {
     id: u32,
@@ -510,6 +534,16 @@ impl Ui<'_> {
     /// transparent 3D panel shows through). Splitters are those gaps with a wider
     /// invisible grab area; they turn accent on hover.
     pub fn dock(&mut self, tree: &mut DockTree, panels: &mut dyn DockPanels) -> DockResponse {
+        self.dock_styled(tree, panels, DockTabStyle::default())
+    }
+
+    /// Render a dock with custom tab appearance and unchanged drag behavior.
+    pub fn dock_styled(
+        &mut self,
+        tree: &mut DockTree,
+        panels: &mut dyn DockPanels,
+        tabs: DockTabStyle,
+    ) -> DockResponse {
         let style = self.style().clone();
         let p = style.palette;
         let area = self.available();
@@ -544,10 +578,18 @@ impl Ui<'_> {
             let active_i = (*active).min(names.len().saturating_sub(1));
             // Strip (clipped: an overflowing tab row must not spill into the neighbour).
             self.gui().paint_rect(pl.strip, p.background);
-            self.gui().paint_rect(
-                Rect::new(pl.strip.min.x, pl.strip.max.y - 1.0, pl.strip.width(), 1.0),
-                p.line_hard,
-            );
+            let rule = if tabs.rules { 1.0 } else { 0.0 };
+            if tabs.rules {
+                self.gui().paint_rect(
+                    Rect::new(
+                        pl.strip.min.x,
+                        pl.strip.max.y - rule,
+                        pl.strip.width(),
+                        rule,
+                    ),
+                    p.line_hard,
+                );
+            }
             self.gui().push_clip(pl.strip);
             let strip_id = root_id.with(("strip", pl.id));
             let mut x = pl.strip.min.x;
@@ -555,8 +597,8 @@ impl Ui<'_> {
             for (i, name) in names.iter().enumerate() {
                 let title = panels.title(name);
                 let m = self.gui().measure(&title, tab_font);
-                let w = (m.x + 20.0).min(160.0);
-                let tab = Rect::new(x, pl.strip.min.y, w, pl.strip.height() - 1.0);
+                let w = (m.x + tabs.horizontal_padding * 2.0).min(160.0);
+                let tab = Rect::new(x, pl.strip.min.y, w, pl.strip.height() - rule);
                 let r = self.interact(strip_id.with(name), tab, Sense::DRAG);
                 response.tabs.push((name.clone(), tab));
                 let is_active = i == active_i;
@@ -569,20 +611,34 @@ impl Ui<'_> {
                 };
                 self.gui().paint_rect(tab, bg);
                 if is_active {
+                    let thickness = tabs.indicator_thickness.min(tab.height()).max(0.0);
                     self.gui().paint_rect(
-                        Rect::new(tab.min.x, tab.max.y - 2.0, tab.width(), 2.0),
+                        Rect::new(
+                            tab.min.x,
+                            if tabs.indicator_on_top {
+                                tab.min.y
+                            } else {
+                                tab.max.y - thickness
+                            },
+                            tab.width(),
+                            thickness,
+                        ),
                         p.accent,
                     );
                 }
-                // Right rule.
-                self.gui().paint_rect(
-                    Rect::new(tab.max.x, tab.min.y, 1.0, tab.height()),
-                    p.line_hard,
-                );
+                if tabs.rules {
+                    self.gui().paint_rect(
+                        Rect::new(tab.max.x, tab.min.y, rule, tab.height()),
+                        p.line_hard,
+                    );
+                }
                 self.gui().push_clip(tab.shrink2(Vec2::new(4.0, 0.0)));
                 self.gui().paint_text(
                     &title,
-                    Vec2::new(tab.min.x + 10.0, tab.center().y - m.y * 0.5),
+                    Vec2::new(
+                        tab.min.x + tabs.horizontal_padding,
+                        tab.center().y - m.y * 0.5,
+                    ),
                     tab_font,
                     fg,
                 );
@@ -600,7 +656,7 @@ impl Ui<'_> {
                 {
                     response.closed.push(name.clone());
                 }
-                x += w + 1.0;
+                x += w + rule;
             }
             self.gui().pop_clip();
             if let Some(DockNode::Tabs { active, .. }) =
@@ -693,7 +749,7 @@ impl Ui<'_> {
                 let m = self.gui().measure(&title, tab_font);
                 let ghost = Rect::from_min_size(
                     mouse + Vec2::new(8.0, 8.0),
-                    Vec2::new(m.x + 20.0, style.tab_height),
+                    Vec2::new(m.x + tabs.horizontal_padding * 2.0, style.tab_height),
                 );
                 self.gui().paint_rect(ghost, p.popup);
                 self.gui().paint_rect_outline(ghost, 1.0, p.accent);

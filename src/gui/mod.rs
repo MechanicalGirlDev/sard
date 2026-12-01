@@ -62,7 +62,7 @@ pub use builder::Ui;
 #[cfg(feature = "window")]
 pub use containers::{modal, paint_chevron, TreeResponse};
 #[cfg(feature = "window")]
-pub use dock::{DockNode, DockPanels, DockResponse, DockTree, DropTarget, Side};
+pub use dock::{DockNode, DockPanels, DockResponse, DockTabStyle, DockTree, DropTarget, Side};
 #[cfg(feature = "window")]
 pub use frame::{Gui, LAYERS, LAYER_BASE, LAYER_POPUP};
 #[cfg(feature = "window")]

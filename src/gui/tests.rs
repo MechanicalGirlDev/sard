@@ -291,6 +291,37 @@ struct Panels {
     shown: Vec<String>,
 }
 
+#[test]
+fn dock_styled_uses_custom_padding_for_tab_interaction() {
+    let Some(ctx) = gpu() else { return };
+    let mut gui = Gui::new(&ctx, wgpu::TextureFormat::Rgba8Unorm);
+    let mut tree = DockTree::new(DockNode::tabs(vec!["a".into(), "b".into()]));
+    let mut panels = Panels { shown: Vec::new() };
+    let tabs = super::DockTabStyle {
+        horizontal_padding: 24.0,
+        indicator_thickness: 2.0,
+        indicator_on_top: true,
+        rules: false,
+    };
+    let normal = dock_frame(&mut gui, &mut tree, &mut panels, &[]);
+    gui.begin_frame(&[], 400, 300, 1.0 / 60.0);
+    let styled = gui.root().dock_styled(&mut tree, &mut panels, tabs);
+    let tab = styled.tabs[1].1;
+    assert_eq!(tab.min.x, styled.tabs[0].1.max.x);
+    assert!((tab.width() - normal.tabs[1].1.width() - 28.0).abs() < 0.01);
+
+    let at = Vec2::new(tab.max.x - 2.0, tab.center().y);
+    panels.shown.clear();
+    gui.begin_frame(
+        &[motion(at.x, at.y), press(at.x, at.y)],
+        400,
+        300,
+        1.0 / 60.0,
+    );
+    gui.root().dock_styled(&mut tree, &mut panels, tabs);
+    assert_eq!(panels.shown, ["b"]);
+}
+
 impl DockPanels for Panels {
     fn title(&self, panel: &str) -> String {
         panel.to_uppercase()
