@@ -28,7 +28,7 @@ full = ["engine", "physics", "gpu-physics", "gpu-mpm", "gui"]
 
 [dependencies]
 # GPU
-wgpu = "30.0.1"
+wgpu = "31.0.0"
 bytemuck = { version = "1.25.2", features = ["derive"] }
 
 # Window (optional)
