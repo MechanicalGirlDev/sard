@@ -2511,7 +2511,7 @@ dependencies = [
  "tessera-physics",
  "thiserror 2.0.20",
  "tracing",
- "urdf-rs 0.10.0",
+ "urdf-rs 0.10.1",
  "wgpu 30.0.2",
  "winit",
 ]
@@ -3116,9 +3116,9 @@ dependencies = [
 
 [[package]]
 name = "urdf-rs"
-version = "0.10.0"
+version = "0.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0c1c4d002a2d281d6ae7a1a8b319bddc50506a35731e826fb9dbd8d648c39bcf"
+checksum = "d6e901ddacf794dc788aae1e2949f9cd8481147399914f11efd5e5ab9c9c1f16"
 dependencies = [
  "RustyXML",
  "quick-xml 0.39.4",
