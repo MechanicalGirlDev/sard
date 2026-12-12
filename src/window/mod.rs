@@ -5,16 +5,19 @@
 pub mod event;
 pub mod frame_io;
 pub mod settings;
+mod surface_size;
 
 pub use event::{Cursor, Event, Key, Modifiers, MouseButton};
 pub use frame_io::{FrameInput, FrameOutput, ResizeEdge, Viewport, WindowCommand};
 pub use settings::WindowSettings;
+pub use surface_size::fit_surface_size;
 
 use crate::context::WgpuContext;
 use crate::core::texture::DepthTexture;
 use crate::core::RenderTarget;
 use std::sync::Arc;
 use winit::application::ApplicationHandler;
+use winit::dpi::PhysicalSize;
 use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::window::WindowId;
@@ -65,6 +68,33 @@ struct Graphics {
     config: wgpu::SurfaceConfiguration,
     ctx: WgpuContext,
     depth_texture: DepthTexture,
+    window_size: PhysicalSize<u32>,
+}
+
+impl Graphics {
+    fn surface_coordinates(&self, (x, y): (f32, f32)) -> (f32, f32) {
+        (
+            x * (self.config.width as f32 / self.window_size.width.max(1) as f32),
+            y * (self.config.height as f32 / self.window_size.height.max(1) as f32),
+        )
+    }
+}
+
+// Prefer matching the client area to the swapchain; a compositor may decline (e.g. fullscreen).
+fn bounded_window_size(
+    window: &winit::window::Window,
+    size: PhysicalSize<u32>,
+    max_dimension: u32,
+) -> (PhysicalSize<u32>, PhysicalSize<u32>) {
+    let (width, height) = fit_surface_size(size.width, size.height, max_dimension);
+    let fitted = PhysicalSize::new(width, height);
+    if size.width > max_dimension || size.height > max_dimension {
+        if let Some(actual) = window.request_inner_size(fitted) {
+            let (width, height) = fit_surface_size(actual.width, actual.height, max_dimension);
+            return (actual, PhysicalSize::new(width, height));
+        }
+    }
+    (size, fitted)
 }
 
 struct App<S, F> {
@@ -155,7 +185,10 @@ where
 
         let ctx = WgpuContext::new(device, queue);
 
-        let size = window.inner_size();
+        let max_dimension = ctx.device.limits().max_texture_dimension_2d;
+        window.set_max_inner_size(Some(PhysicalSize::new(max_dimension, max_dimension)));
+        let (window_size, surface_size) =
+            bounded_window_size(&window, window.inner_size(), max_dimension);
         let caps = surface.get_capabilities(&adapter);
         let format = caps
             .formats
@@ -168,8 +201,8 @@ where
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             format,
             color_space: wgpu::SurfaceColorSpace::Auto,
-            width: size.width.max(1),
-            height: size.height.max(1),
+            width: surface_size.width,
+            height: surface_size.height,
             present_mode: if self.settings.vsync {
                 wgpu::PresentMode::AutoVsync
             } else {
@@ -191,6 +224,7 @@ where
             config,
             ctx,
             depth_texture,
+            window_size,
         });
 
         self.start_time = std::time::Instant::now();
@@ -227,19 +261,32 @@ where
                 };
             }
             WindowEvent::Resized(size) => {
-                if size.width > 0 && size.height > 0 {
-                    graphics.config.width = size.width;
-                    graphics.config.height = size.height;
-                    graphics
-                        .surface
-                        .configure(&graphics.ctx.device, &graphics.config);
-                    graphics
-                        .depth_texture
-                        .resize(&graphics.ctx, size.width, size.height);
-                }
+                let surface_size = if size.width > 0 && size.height > 0 {
+                    let max_dimension = graphics.ctx.device.limits().max_texture_dimension_2d;
+                    let (window_size, surface_size) =
+                        bounded_window_size(&graphics.window, size, max_dimension);
+                    graphics.window_size = window_size;
+                    if (graphics.config.width, graphics.config.height)
+                        != (surface_size.width, surface_size.height)
+                    {
+                        graphics.config.width = surface_size.width;
+                        graphics.config.height = surface_size.height;
+                        graphics
+                            .surface
+                            .configure(&graphics.ctx.device, &graphics.config);
+                        graphics.depth_texture.resize(
+                            &graphics.ctx,
+                            surface_size.width,
+                            surface_size.height,
+                        );
+                    }
+                    surface_size
+                } else {
+                    size
+                };
                 self.events.push(Event::Resize {
-                    width: size.width,
-                    height: size.height,
+                    width: surface_size.width,
+                    height: surface_size.height,
                 });
             }
             WindowEvent::CursorMoved { position, .. } => {
@@ -250,8 +297,8 @@ where
                     self.mouse_position.1 - old_position.1,
                 );
                 self.events.push(Event::MouseMotion {
-                    delta,
-                    position: self.mouse_position,
+                    delta: graphics.surface_coordinates(delta),
+                    position: graphics.surface_coordinates(self.mouse_position),
                     modifiers,
                     handled: false,
                 });
@@ -267,7 +314,7 @@ where
                     winit::event::ElementState::Pressed => {
                         self.events.push(Event::MousePress {
                             button,
-                            position: self.mouse_position,
+                            position: graphics.surface_coordinates(self.mouse_position),
                             modifiers,
                             handled: false,
                         });
@@ -275,7 +322,7 @@ where
                     winit::event::ElementState::Released => {
                         self.events.push(Event::MouseRelease {
                             button,
-                            position: self.mouse_position,
+                            position: graphics.surface_coordinates(self.mouse_position),
                             modifiers,
                             handled: false,
                         });
@@ -285,11 +332,13 @@ where
             WindowEvent::MouseWheel { delta, .. } => {
                 let delta = match delta {
                     winit::event::MouseScrollDelta::LineDelta(x, y) => (x * 20.0, y * 20.0),
-                    winit::event::MouseScrollDelta::PixelDelta(pos) => (pos.x as f32, pos.y as f32),
+                    winit::event::MouseScrollDelta::PixelDelta(pos) => {
+                        graphics.surface_coordinates((pos.x as f32, pos.y as f32))
+                    }
                 };
                 self.events.push(Event::MouseWheel {
                     delta,
-                    position: self.mouse_position,
+                    position: graphics.surface_coordinates(self.mouse_position),
                     modifiers,
                     handled: false,
                 });
@@ -403,7 +452,7 @@ where
                             // frame callback would otherwise see the button held forever.
                             self.events.push(Event::MouseRelease {
                                 button: MouseButton::Left,
-                                position: self.mouse_position,
+                                position: graphics.surface_coordinates(self.mouse_position),
                                 modifiers: self.modifiers,
                                 handled: false,
                             });
