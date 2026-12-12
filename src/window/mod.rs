@@ -218,6 +218,9 @@ where
         let depth_texture =
             DepthTexture::new(&ctx, config.width, config.height, Some("depth texture"));
 
+        self.events.push(Event::Focused {
+            focused: window.has_focus(),
+        });
         self.graphics = Some(Graphics {
             window,
             surface,
@@ -252,6 +255,7 @@ where
                     || graphics.window.request_redraw(),
                 );
             }
+            WindowEvent::Focused(focused) => self.events.push(Event::Focused { focused }),
             WindowEvent::ModifiersChanged(m) => {
                 let st = m.state();
                 self.modifiers = Modifiers {

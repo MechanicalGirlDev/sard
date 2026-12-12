@@ -303,6 +303,9 @@ pub enum Event {
     /// such as Backspace and Enter are filtered out and arrive as `KeyPress`.
     Text { text: String },
 
+    /// Keyboard focus changed, or the initial focus state after window creation.
+    Focused { focused: bool },
+
     /// Window resized.
     Resize { width: u32, height: u32 },
 
@@ -321,7 +324,10 @@ impl Event {
             | Self::MouseWheel { handled, .. }
             | Self::KeyPress { handled, .. }
             | Self::KeyRelease { handled, .. } => *handled,
-            Self::Text { .. } | Self::Resize { .. } | Self::CloseRequested => false,
+            Self::Text { .. }
+            | Self::Focused { .. }
+            | Self::Resize { .. }
+            | Self::CloseRequested => false,
         }
     }
 
@@ -334,7 +340,10 @@ impl Event {
             | Self::MouseWheel { handled, .. }
             | Self::KeyPress { handled, .. }
             | Self::KeyRelease { handled, .. } => *handled = true,
-            Self::Text { .. } | Self::Resize { .. } | Self::CloseRequested => {}
+            Self::Text { .. }
+            | Self::Focused { .. }
+            | Self::Resize { .. }
+            | Self::CloseRequested => {}
         }
     }
 }

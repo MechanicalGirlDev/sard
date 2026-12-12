@@ -79,6 +79,21 @@ impl Gui {
                     let _ = self.keys_down.remove(key);
                 }
                 Event::Text { text } => self.typed.push_str(text),
+                Event::Focused { focused } => {
+                    if !focused || !self.window_focused {
+                        // Cancel the old gesture rather than completing a click. In
+                        // particular, a release while unfocused may never reach us.
+                        self.down = [false; 3];
+                        self.pressed = [false; 3];
+                        self.released = [false; 3];
+                        self.press_origin = [None; 3];
+                        self.active = None;
+                        self.double_click = false;
+                        self.last_click = None;
+                        self.keys_down.clear();
+                    }
+                    self.window_focused = *focused;
+                }
                 Event::Resize { .. } | Event::CloseRequested => {}
             }
         }
@@ -137,6 +152,11 @@ impl Gui {
     }
 
     // ----- input accessors ------------------------------------------------------------
+
+    /// Whether the OS window has keyboard focus. False before the first focus event.
+    pub fn window_focused(&self) -> bool {
+        self.window_focused
+    }
 
     /// Pointer position in pixels.
     pub fn mouse(&self) -> Vec2 {
