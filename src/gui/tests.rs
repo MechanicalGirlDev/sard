@@ -39,6 +39,36 @@ fn release(x: f32, y: f32) -> Event {
     }
 }
 
+#[test]
+fn window_focus_loss_cancels_drag_even_if_focus_returns_in_the_same_frame() {
+    let Some(ctx) = gpu() else { return };
+    let mut gui = Gui::new(&ctx, wgpu::TextureFormat::Rgba8UnormSrgb);
+    assert!(!gui.window_focused());
+    gui.begin_frame(
+        &[Event::Focused { focused: true }, press(20.0, 20.0)],
+        100,
+        100,
+        0.01,
+    );
+    assert!(gui.window_focused());
+    gui.begin_frame(&[], 100, 100, 0.01);
+    assert!(gui.mouse_down(MouseButton::Left));
+
+    gui.begin_frame(
+        &[
+            Event::Focused { focused: false },
+            Event::Focused { focused: true },
+        ],
+        100,
+        100,
+        0.01,
+    );
+    assert!(gui.window_focused());
+    assert!(!gui.mouse_down(MouseButton::Left));
+    assert!(!gui.mouse_released(MouseButton::Left)); // cancellation, not a click
+    assert!(gui.mouse_press_origin(MouseButton::Left).is_none());
+}
+
 fn motion(x: f32, y: f32) -> Event {
     Event::MouseMotion {
         delta: (0.0, 0.0),
