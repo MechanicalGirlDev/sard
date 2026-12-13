@@ -41,6 +41,7 @@ pub struct Gui {
     dt: f32,
 
     // ----- input (refreshed each frame) -----
+    window_focused: bool,
     mouse: Vec2,
     mouse_delta: Vec2,
     down: [bool; 3],
@@ -106,6 +107,7 @@ impl Gui {
             size: Vec2::ONE,
             time: 0.0,
             dt: 0.0,
+            window_focused: false,
             mouse: Vec2::ZERO,
             mouse_delta: Vec2::ZERO,
             down: [false; 3],
