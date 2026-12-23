@@ -129,7 +129,7 @@ impl Ui<'_> {
             self.begin_number_edit(edit_id, state_id, *value, decimals);
         }
         if let Some(mut buf) = self.gui().string(edit_id).cloned() {
-            let t = self.text_field(edit_id, &mut buf, size, "");
+            let t = self.text_field(edit_id, &mut buf, size, "", false);
             let focused = self.gui().has_focus(edit_id);
             let state = self.gui().scalar(state_id);
             // Typing the shown text again changes nothing on screen but is still an entry.

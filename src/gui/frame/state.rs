@@ -152,8 +152,9 @@ impl Gui {
         state: &mut super::super::text_edit::TextEdit,
         focused: bool,
     ) -> (bool, bool) {
+        let takes_commit = self.takes_commit(id);
         let result = if focused {
-            self.text_input.edit(text, state)
+            self.text_input.edit(text, state, takes_commit)
         } else {
             (false, false)
         };

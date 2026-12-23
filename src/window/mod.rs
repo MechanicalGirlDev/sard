@@ -4,11 +4,15 @@
 
 pub mod event;
 pub mod frame_io;
+mod ime;
 pub mod settings;
 mod surface_size;
 
-pub use event::{Cursor, Event, Key, Modifiers, MouseButton};
+pub use event::{Cursor, Event, ImeEvent, Key, Modifiers, MouseButton};
 pub use frame_io::{FrameInput, FrameOutput, ResizeEdge, Viewport, WindowCommand};
+pub use ime::ImeRequest;
+pub(crate) use ime::{drop_echoes, ImeFilter, WindowIme};
+use ime::{platform_event, takes_single_spot, window_area, ImeCommand};
 pub use settings::WindowSettings;
 pub use surface_size::fit_surface_size;
 
@@ -55,6 +59,7 @@ impl Window {
             mouse_position: (0.0, 0.0),
             modifiers: Modifiers::default(),
             cursor: Cursor::Default,
+            ime: WindowIme::default(),
         };
 
         event_loop.run_app(&mut app)?;
@@ -108,6 +113,33 @@ struct App<S, F> {
     mouse_position: (f32, f32),
     modifiers: Modifiers,
     cursor: Cursor,
+    ime: WindowIme,
+}
+
+fn apply_ime(graphics: &Graphics, commands: Vec<ImeCommand>) {
+    use winit::raw_window_handle::HasWindowHandle;
+    let window = &graphics.window;
+    for command in commands {
+        match command {
+            ImeCommand::Allow => window.set_ime_allowed(true),
+            ImeCommand::Disallow => window.set_ime_allowed(false),
+            ImeCommand::Area(request) => {
+                let x11 = window
+                    .window_handle()
+                    .is_ok_and(|handle| takes_single_spot(handle.as_raw()));
+                let ((x, y), (width, height)) = window_area(
+                    request,
+                    (graphics.config.width, graphics.config.height),
+                    (graphics.window_size.width, graphics.window_size.height),
+                    x11,
+                );
+                window.set_ime_cursor_area(
+                    winit::dpi::PhysicalPosition::new(x, y),
+                    PhysicalSize::new(width, height),
+                );
+            }
+        }
+    }
 }
 
 fn handle_close_request(
@@ -385,6 +417,7 @@ where
                     }
                 }
             }
+            WindowEvent::Ime(ime) => self.events.push(platform_event(ime)),
             WindowEvent::RedrawRequested => {
                 let now = std::time::Instant::now();
                 let elapsed_time = (now - self.start_time).as_secs_f64();
@@ -419,7 +452,7 @@ where
                     height: graphics.config.height,
                 };
 
-                let events = std::mem::take(&mut self.events);
+                let events = self.ime.take_events(&mut self.events);
 
                 let frame_input = FrameInput {
                     events,
@@ -439,6 +472,9 @@ where
                 let output = (callback)(state, frame_input);
 
                 graphics.ctx.queue.present(surface_texture);
+
+                let commands = self.ime.update(output.ime);
+                apply_ime(graphics, commands);
 
                 if let Some(cursor) = output.cursor {
                     if cursor != self.cursor {

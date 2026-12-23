@@ -8,6 +8,9 @@ impl Gui {
 
     /// Ingest input and reset per-frame state. Call once per frame before building UI.
     pub fn begin_frame(&mut self, events: &[Event], width: u32, height: u32, dt: f32) {
+        let mut events = events.to_vec();
+        self.begin_ime(&mut events);
+        let events = events.as_slice();
         self.text_input.update(events);
         self.size = Vec2::new(width.max(1) as f32, height.max(1) as f32);
         self.dt = dt;
@@ -95,7 +98,7 @@ impl Gui {
                     }
                     self.window_focused = *focused;
                 }
-                Event::Resize { .. } | Event::CloseRequested => {}
+                Event::Ime(_) | Event::Resize { .. } | Event::CloseRequested => {}
             }
         }
 

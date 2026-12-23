@@ -5,6 +5,7 @@
 use crate::context::WgpuContext;
 use crate::core::texture::DepthTexture;
 use crate::window::event::{Cursor, Event};
+use crate::window::ImeRequest;
 
 /// Viewport information.
 #[derive(Debug, Clone, Copy)]
@@ -140,6 +141,10 @@ pub struct FrameOutput {
     pub window: Vec<WindowCommand>,
     /// Cursor shape for the next frame (`None` = leave as is).
     pub cursor: Option<Cursor>,
+    /// Lets the input method compose into the focused text field. `None` disallows
+    /// the IME, so set it on every frame that keeps a field focused (a `Gui` user
+    /// passes `Gui::ime_request`).
+    pub ime: Option<ImeRequest>,
 }
 
 impl FrameOutput {
@@ -160,6 +165,13 @@ impl FrameOutput {
     #[must_use]
     pub fn with_command(mut self, command: WindowCommand) -> Self {
         self.window.push(command);
+        self
+    }
+
+    /// Allow the IME for a focused text field, or disallow it with `None`.
+    #[must_use]
+    pub fn with_ime(mut self, ime: Option<ImeRequest>) -> Self {
+        self.ime = ime;
         self
     }
 

@@ -43,6 +43,8 @@ mod controls_tests;
 #[cfg(all(test, feature = "window"))]
 mod editing_tests;
 #[cfg(all(test, feature = "window"))]
+mod ime_tests;
+#[cfg(all(test, feature = "window"))]
 mod interaction_tests;
 #[cfg(all(test, feature = "window"))]
 mod menu_heading_tests;

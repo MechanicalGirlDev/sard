@@ -12,7 +12,19 @@ pub(crate) struct PrimitivePaintRange {
     batches: core::ops::Range<usize>,
 }
 
+impl PrimitivePaintScope {
+    /// The clip the scope's moved geometry is intersected with, as `[x0, y0, x1, y1]`.
+    pub(crate) fn enclosing(&self) -> Option<[f32; 4]> {
+        self.clips.last().copied()
+    }
+}
+
 impl PrimitiveRenderer {
+    /// The clip new geometry gets, as `[x0, y0, x1, y1]`.
+    pub(crate) fn current_clip_bounds(&self) -> Option<[f32; 4]> {
+        self.clip_stack.last().copied()
+    }
+
     pub(crate) fn begin_paint_scope(&mut self) -> PrimitivePaintScope {
         let scope = PrimitivePaintScope {
             vertices: self.vertices.len(),
