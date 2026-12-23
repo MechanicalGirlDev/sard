@@ -2,7 +2,10 @@
 
 use glam::Vec2;
 
-use super::{Gui, NumberCommit, NumberReject, Range, TextResponse, TextStyle};
+use super::{
+    DockNode, DockPanels, DockResponse, DockTree, Gui, NumberCommit, NumberReject, Range,
+    TextResponse, TextStyle, Ui,
+};
 use crate::{
     window::event::{Event, Key, Modifiers, MouseButton},
     WgpuContext,
@@ -312,5 +315,91 @@ fn a_missing_weight_keeps_the_word_gap() -> anyhow::Result<()> {
         semibold < regular + 0.2 * size,
         "semi-bold gap {semibold}, regular {regular}"
     );
+    Ok(())
+}
+
+struct Panels;
+
+impl DockPanels for Panels {
+    fn title(&self, panel: &str) -> String {
+        format!("Panel {panel}")
+    }
+
+    fn show(&mut self, _panel: &str, _ui: &mut Ui<'_>) {}
+}
+
+const NAMES: [&str; 6] = ["one", "two", "three", "four", "five", "six"];
+const WIDTH: f32 = 220.0;
+
+fn dock_frame(gui: &mut Gui, tree: &mut DockTree, events: &[Event]) -> DockResponse {
+    gui.begin_frame(events, WIDTH as u32, 300, 0.016);
+    gui.root().dock(tree, &mut Panels)
+}
+
+fn tab_shown(response: &DockResponse, name: &str) -> bool {
+    response
+        .tabs
+        .iter()
+        .any(|(n, r)| n == name && r.width() > 30.0 && r.max.x <= WIDTH)
+}
+
+#[test]
+fn the_selected_tab_of_a_narrow_group_is_shown() -> anyhow::Result<()> {
+    let mut gui = gui()?;
+    let mut tree = DockTree::new(DockNode::tabs(NAMES.map(String::from).to_vec()));
+    let id = tree
+        .tabs_of("six")
+        .ok_or_else(|| anyhow::anyhow!("group"))?;
+    tree.activate("six");
+    dock_frame(&mut gui, &mut tree, &[]);
+    let response = dock_frame(&mut gui, &mut tree, &[]);
+    anyhow::ensure!(tab_shown(&response, "six"), "{:?}", response.tabs);
+    anyhow::ensure!(!tab_shown(&response, "one"));
+
+    // The wheel reaches the other tabs while the selected one stays.
+    let wheel = Event::MouseWheel {
+        delta: (0.0, 2000.0),
+        position: (20.0, 10.0),
+        modifiers: Modifiers::default(),
+        handled: false,
+    };
+    let response = dock_frame(&mut gui, &mut tree, &[wheel]);
+    anyhow::ensure!(tab_shown(&response, "one"), "{:?}", response.tabs);
+    anyhow::ensure!(tab_shown(&response, "six"), "{:?}", response.tabs);
+    anyhow::ensure!(tree.active_of(id).as_deref() == Some("six"));
+
+    // The button at the end lists every tab; pick the third.
+    let button = Vec2::new(WIDTH - 8.0, 10.0);
+    dock_frame(&mut gui, &mut tree, &[press(button)]);
+    dock_frame(&mut gui, &mut tree, &[release(button)]);
+    dock_frame(&mut gui, &mut tree, &[]);
+    let row = gui.style().row_height;
+    let third = Vec2::new(WIDTH - 100.0, gui.style().tab_height + 3.0 + row * 2.5);
+    dock_frame(&mut gui, &mut tree, &[press(third)]);
+    dock_frame(&mut gui, &mut tree, &[release(third)]);
+    anyhow::ensure!(
+        tree.active_of(id).as_deref() == Some("three"),
+        "{:?}",
+        tree.active_of(id)
+    );
+    let response = dock_frame(&mut gui, &mut tree, &[]);
+    anyhow::ensure!(tab_shown(&response, "three"), "{:?}", response.tabs);
+    Ok(())
+}
+
+#[test]
+fn a_lone_tab_in_a_narrow_group_keeps_the_whole_strip() -> anyhow::Result<()> {
+    let mut gui = gui()?;
+    let groups = NAMES.map(|name| DockNode::tabs(vec![name.to_owned()]));
+    let mut tree = DockTree::new(DockNode::split(super::Dir::Horizontal, groups.to_vec()));
+    dock_frame(&mut gui, &mut tree, &[]);
+    let response = dock_frame(&mut gui, &mut tree, &[]);
+    // A press at the right end of the first strip still lands on its tab.
+    let (name, tab) = &response.tabs[0];
+    let end = Vec2::new(tab.max.x - 1.0, tab.center().y);
+    anyhow::ensure!(name == "one" && tab.width() >= 35.0, "{:?}", response.tabs);
+    dock_frame(&mut gui, &mut tree, &[press(end)]);
+    dock_frame(&mut gui, &mut tree, &[release(end)]);
+    anyhow::ensure!(!gui.any_popup_open(), "a list opened for one tab");
     Ok(())
 }

@@ -519,6 +519,9 @@ impl Default for DockTabStyle {
     }
 }
 
+/// Width of the button that lists the tabs of an overflowing group.
+const LIST_BUTTON_WIDTH: f32 = 16.0;
+
 /// Placement of one group, computed during layout.
 struct Placed {
     id: u32,
@@ -590,25 +593,125 @@ impl Ui<'_> {
                     p.line_hard,
                 );
             }
-            self.gui().push_clip(pl.strip);
             let strip_id = root_id.with(("strip", pl.id));
-            let mut x = pl.strip.min.x;
+            let titles: Vec<String> = names.iter().map(|name| panels.title(name)).collect();
+            let measures: Vec<Vec2> = titles
+                .iter()
+                .map(|title| self.gui().measure(title, tab_font))
+                .collect();
+            let widths: Vec<f32> = measures
+                .iter()
+                .map(|m| (m.x + tabs.horizontal_padding * 2.0).min(160.0))
+                .collect();
+            let total: f32 = widths.iter().map(|w| w + rule).sum();
+            // Several tabs that do not fit give up a sliver at the end to a list of them
+            // all; a single tab just keeps the room.
+            let overflow = names.len() > 1 && total > pl.strip.width() + 0.5;
+            let button = if overflow {
+                LIST_BUTTON_WIDTH.min(pl.strip.width())
+            } else {
+                0.0
+            };
+            let (view, list) = pl.strip.split_right(button);
+            let mut offset = self.gui().scalar(strip_id.with("offset"));
+            if overflow {
+                let max = (total - view.width()).max(0.0);
+                if view.contains(mouse) && !self.gui().any_popup_open() {
+                    let wheel = self.gui().scroll_delta();
+                    offset -= wheel.x + wheel.y;
+                }
+                // Bring a newly selected tab, or one a resize hid, into view.
+                let shown = (active_i + 1) as f32 * 65_536.0 + view.width().round();
+                if (self.gui().scalar(strip_id.with("shown")) - shown).abs() > 0.5 {
+                    let start: f32 = widths[..active_i].iter().map(|w| w + rule).sum();
+                    let end = start + widths.get(active_i).copied().unwrap_or(0.0);
+                    offset = offset.max(end - view.width()).min(start);
+                    self.gui().set_scalar(strip_id.with("shown"), shown);
+                }
+                offset = offset.clamp(0.0, max);
+            } else {
+                offset = 0.0;
+            }
+            self.gui().set_scalar(strip_id.with("offset"), offset);
+
+            let mut x = view.min.x - offset;
+            let mut rects: Vec<Rect> = widths
+                .iter()
+                .map(|&w| {
+                    let tab = Rect::new(x, view.min.y, w, view.height() - rule);
+                    x += w + rule;
+                    tab
+                })
+                .collect();
+            // The selected tab never leaves the view: the wheel stops it at an edge and
+            // the others pass under it.
+            let pinned = rects.get_mut(active_i).map(|tab| {
+                if overflow {
+                    let w = tab.width().min(view.width());
+                    let left = tab.min.x.min(view.max.x - w).max(view.min.x);
+                    *tab = Rect::new(left, tab.min.y, w, tab.height());
+                }
+                *tab
+            });
+            self.gui().push_clip(view);
             let mut new_active = active_i;
-            for (i, name) in names.iter().enumerate() {
-                let title = panels.title(name);
-                let m = self.gui().measure(&title, tab_font);
-                let w = (m.x + tabs.horizontal_padding * 2.0).min(160.0);
-                let tab = Rect::new(x, pl.strip.min.y, w, pl.strip.height() - rule);
-                let r = self.interact(strip_id.with(name), tab, Sense::DRAG);
-                response.tabs.push((name.clone(), tab));
+            // Input goes to the selected tab first, so it wins where tabs overlap; it
+            // is painted last, over them.
+            let order = core::iter::once(active_i)
+                .chain((0..names.len()).filter(|&i| i != active_i))
+                .filter(|&i| i < names.len());
+            let mut states = Vec::with_capacity(names.len());
+            for i in order {
+                let tab = rects[i];
+                let visible = tab.intersect(&view);
+                let covered = i != active_i && pinned.is_some_and(|p| p.contains(mouse));
+                if visible.is_empty() {
+                    continue;
+                }
+                let interact = if covered {
+                    Rect::new(tab.min.x, tab.min.y, 0.0, 0.0)
+                } else {
+                    tab
+                };
+                let r = self.interact(strip_id.with(&names[i]), interact, Sense::DRAG);
+                response.tabs.push((names[i].clone(), visible));
+                if r.pressed {
+                    new_active = i;
+                    pressed_tab = Some((names[i].clone(), pl.id));
+                }
+                if r.hovered {
+                    self.gui().set_cursor(Cursor::Pointer);
+                    if self.gui().mouse_released(crate::MouseButton::Middle)
+                        && panels.closable(&names[i])
+                    {
+                        response.closed.push(names[i].clone());
+                    }
+                }
+                states.push((i, r.hovered));
+            }
+            if !states.is_empty() {
+                states.rotate_left(1);
+            }
+            for (i, hovered) in states {
+                let tab = rects[i];
                 let is_active = i == active_i;
                 let (bg, fg) = if is_active {
                     (p.panel, p.text)
-                } else if r.hovered {
+                } else if hovered {
                     (p.row_hover, p.text_dim)
                 } else {
                     (p.background, p.text_faint)
                 };
+                // Text is drawn above every rectangle of the layer, so a covered tab
+                // has to be clipped, not just painted over.
+                let mut clip = tab;
+                if let Some(pin) = pinned.filter(|_| !is_active) {
+                    if clip.min.x < pin.min.x {
+                        clip.max.x = clip.max.x.min(pin.min.x);
+                    } else {
+                        clip.min.x = clip.min.x.max(pin.max.x);
+                    }
+                }
                 self.gui().paint_rect(tab, bg);
                 if is_active {
                     let thickness = tabs.indicator_thickness.min(tab.height()).max(0.0);
@@ -632,33 +735,65 @@ impl Ui<'_> {
                         p.line_hard,
                     );
                 }
-                self.gui().push_clip(tab.shrink2(Vec2::new(4.0, 0.0)));
+                self.gui()
+                    .push_clip(clip.intersect(&tab.shrink2(Vec2::new(4.0, 0.0))));
                 self.gui().paint_text(
-                    &title,
+                    &titles[i],
                     Vec2::new(
-                        tab.min.x + tabs.horizontal_padding,
-                        tab.center().y - m.y * 0.5,
+                        // A tab cut short spends less on padding and more on its name.
+                        tab.min.x
+                            + if tab.width() + 0.5 < widths[i] {
+                                tabs.horizontal_padding.min(5.0)
+                            } else {
+                                tabs.horizontal_padding
+                            },
+                        tab.center().y - measures[i].y * 0.5,
                     ),
                     tab_font,
                     fg,
                 );
                 self.gui().pop_clip();
+            }
+            self.gui().pop_clip();
+            let list_id = strip_id.with("list");
+            if overflow {
+                let r = self.interact(list_id.with("button"), list, Sense::CLICK);
+                if r.clicked {
+                    let was = self.gui().was_open(list_id);
+                    self.gui().close_popups();
+                    self.gui().set_open(list_id, !was);
+                }
+                let bg = if self.gui().is_open(list_id) {
+                    p.accent_bg
+                } else if r.hovered {
+                    p.row_hover
+                } else {
+                    p.background
+                };
                 if r.hovered {
                     self.gui().set_cursor(Cursor::Pointer);
                 }
-                if r.pressed {
+                self.gui().paint_rect(
+                    Rect::new(list.min.x, list.min.y, list.width(), list.height() - rule),
+                    bg,
+                );
+                super::paint_chevron(self.gui(), list.center(), true, p.text_dim);
+                let mut chosen = None;
+                let at = Vec2::new(list.max.x, list.max.y);
+                self.popup_menu(list_id, at, |menu| {
+                    for (i, title) in titles.iter().enumerate() {
+                        menu.set_next_id(i);
+                        if menu.choice(title, i == active_i) {
+                            chosen = Some(i);
+                        }
+                    }
+                });
+                if let Some(i) = chosen {
                     new_active = i;
-                    pressed_tab = Some((name.clone(), pl.id));
                 }
-                if r.hovered
-                    && self.gui().mouse_released(crate::MouseButton::Middle)
-                    && panels.closable(name)
-                {
-                    response.closed.push(name.clone());
-                }
-                x += w + rule;
+            } else {
+                self.gui().set_open(list_id, false);
             }
-            self.gui().pop_clip();
             if let Some(DockNode::Tabs { active, .. }) =
                 tree.root.as_mut().and_then(|r| r.find_tabs_mut(pl.id))
             {

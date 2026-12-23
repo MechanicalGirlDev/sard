@@ -66,6 +66,22 @@ impl Menu<'_, '_> {
         false
     }
 
+    /// The next row's identity, for rows whose labels may repeat.
+    pub(super) fn set_next_id(&mut self, source: impl core::hash::Hash) {
+        self.ui.set_next_id(source);
+    }
+
+    /// One row of a single choice; picking it closes the menu.
+    pub(super) fn choice(&mut self, text: &str, selected: bool) -> bool {
+        self.natural = self.natural.max(self.ui.menu_row_width(text, ""));
+        self.ui.set_next_width(self.width);
+        let r = self.ui.menu_row(text, selected, "");
+        if r.clicked {
+            self.ui.gui().close_popups();
+        }
+        r.clicked
+    }
+
     /// A group separator: a rule with a little air on both sides.
     pub fn separator(&mut self) {
         let line = self.ui.style().palette.line;
