@@ -72,7 +72,8 @@ pub struct Gui {
     focus_next: Option<Id>,
     /// Frames begun, to tell a field drawn last frame from one that was away.
     frame: u64,
-    /// `(frame, time)` at which each number field was last drawn enabled.
+    /// `(frame, time)` at which each number field was last drawn, and last drawn enabled.
+    fields_drawn: HashMap<Id, (u64, f32)>,
     fields_enabled: HashMap<Id, (u64, f32)>,
     /// Input fields built this frame / last frame, in build order.
     tab_stops: Vec<Id>,
@@ -146,6 +147,7 @@ impl Gui {
             focus: None,
             focus_next: None,
             frame: 0,
+            fields_drawn: HashMap::new(),
             fields_enabled: HashMap::new(),
             tab_stops: Vec::new(),
             tab_stops_prev: Vec::new(),

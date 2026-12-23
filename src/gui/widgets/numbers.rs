@@ -108,19 +108,23 @@ impl Ui<'_> {
         let size = self.resolve_size(Vec2::new(80.0, style.control_height));
         // A host may disable its fields for a moment while it applies an edit. A field
         // that just took input stays in the Tab order and keeps its draft meanwhile.
-        // Judged before this frame counts: a field that was away must not revive.
-        let was_recent = self.gui().field_recently_enabled(edit_id);
-        if !was_recent && self.gui().string(edit_id).is_some() {
-            // Disabled or gone too long: what was typed must never be applied later.
+        let enabled = self.enabled();
+        let (was_enabled, was_drawn) = self.gui().field_drawn(edit_id, enabled);
+        // Disabled too long, or away so long that leaving it would now commit: what
+        // was typed must never be applied later. A draft that only Enter commits may
+        // be left and come back to.
+        let stale = if enabled {
+            !was_drawn && commit.on_blur
+        } else {
+            !was_enabled
+        };
+        if stale && self.gui().string(edit_id).is_some() {
             self.gui().set_string(edit_id, None);
             if self.gui().has_focus(edit_id) {
                 self.gui().set_focus(None);
             }
         }
-        let recent = self.enabled() || was_recent;
-        if self.enabled() {
-            self.gui().field_enabled(edit_id);
-        }
+        let recent = enabled || was_enabled;
         if recent && self.gui().tab_arrived(edit_id) && self.gui().string(edit_id).is_none() {
             self.begin_number_edit(edit_id, state_id, *value, decimals);
         }

@@ -305,29 +305,50 @@ fn enter_during_a_short_disabled_spell_applies_afterwards() -> anyhow::Result<()
     Ok(())
 }
 
+/// Leave the fields disabled or not drawn for longer than the grace period.
+fn away(f: &mut Fields, hidden: bool) {
+    f.disabled = !hidden;
+    f.hidden = hidden;
+    for _ in 0..80 {
+        f.frame(&[]);
+    }
+    f.disabled = false;
+    f.hidden = false;
+    f.frame(&[]);
+}
+
+/// Enter on the first field, then a click elsewhere: whatever is left gets applied.
+fn press_enter_on_first(f: &mut Fields) {
+    let at = f.center(0);
+    f.send(&[press(at), release(at)]);
+    f.send(&[key(Key::Enter, false)]);
+    f.click_outside();
+}
+
 #[test]
-fn a_draft_does_not_outlive_a_long_disabled_or_hidden_spell() -> anyhow::Result<()> {
-    for hidden in [false, true] {
+fn a_draft_does_not_outlive_a_long_disabled_spell() -> anyhow::Result<()> {
+    let mut f = Fields::new()?;
+    f.double_click(0);
+    f.send(&[typed("5")]);
+    f.send(&[key(Key::Tab, false)]);
+    away(&mut f, false);
+    press_enter_on_first(&mut f);
+    anyhow::ensure!(f.values[0] == 0.0, "{:?}", f.values);
+    Ok(())
+}
+
+#[test]
+fn only_an_enter_only_draft_survives_being_hidden() -> anyhow::Result<()> {
+    for on_blur in [true, false] {
         let mut f = Fields::new()?;
+        f.commit.on_blur = on_blur;
         f.double_click(0);
         f.send(&[typed("5")]);
-        if !hidden {
-            f.send(&[key(Key::Tab, false)]);
-        }
-        f.disabled = !hidden;
-        f.hidden = hidden;
-        for _ in 0..80 {
-            f.frame(&[]);
-        }
-        f.disabled = false;
-        f.hidden = false;
-        f.frame(&[]);
-        // Nothing is left to apply: Enter on the field, then a click elsewhere.
-        let at = f.center(0);
-        f.send(&[press(at), release(at)]);
-        f.send(&[key(Key::Enter, false)]);
-        f.click_outside();
-        anyhow::ensure!(f.values[0] == 0.0, "hidden {hidden}: {:?}", f.values);
+        away(&mut f, true);
+        anyhow::ensure!(f.values[0] == 0.0, "coming back applied it");
+        press_enter_on_first(&mut f);
+        let expected = if on_blur { 0.0 } else { 5.0 };
+        anyhow::ensure!(f.values[0] == expected, "on_blur {on_blur}: {:?}", f.values);
     }
     Ok(())
 }

@@ -181,17 +181,22 @@ impl Gui {
         self.tab_pending = self.text_input.tab();
     }
 
-    /// Note that the number field `id` is drawn and takes input this frame.
-    pub(crate) fn field_enabled(&mut self, id: Id) {
-        let _ = self.fields_enabled.insert(id, (self.frame, self.time));
-    }
-
-    /// Whether `id` took input last frame or within [`DRAFT_GRACE`]: what a host that
-    /// disables its fields while applying an edit looks like.
-    pub(crate) fn field_recently_enabled(&self, id: Id) -> bool {
-        self.fields_enabled.get(&id).is_some_and(|&(frame, time)| {
-            self.frame - frame <= 1 || self.time - time <= DRAFT_GRACE
-        })
+    /// Note that the number field `id` is drawn this frame, taking input or not. Returns
+    /// whether it had taken input, and whether it had been drawn, last frame or within
+    /// [`DRAFT_GRACE`]: judged before this frame counts, so that coming back does not
+    /// look like never having left.
+    pub(crate) fn field_drawn(&mut self, id: Id, enabled: bool) -> (bool, bool) {
+        let (frame, time) = (self.frame, self.time);
+        let recent = |seen: Option<&(u64, f32)>| {
+            seen.is_some_and(|&(f, t)| frame - f <= 1 || time - t <= DRAFT_GRACE)
+        };
+        let was_enabled = recent(self.fields_enabled.get(&id));
+        let was_drawn = recent(self.fields_drawn.get(&id));
+        let _ = self.fields_drawn.insert(id, (frame, time));
+        if enabled {
+            let _ = self.fields_enabled.insert(id, (frame, time));
+        }
+        (was_enabled, was_drawn)
     }
 
     /// Hand this frame's typing to the next one, for a field that cannot take it yet.
