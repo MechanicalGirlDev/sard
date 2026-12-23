@@ -10,9 +10,9 @@ mod surface_size;
 
 pub use event::{Cursor, Event, ImeEvent, Key, Modifiers, MouseButton};
 pub use frame_io::{FrameInput, FrameOutput, ResizeEdge, Viewport, WindowCommand};
-pub(crate) use ime::ImeFilter;
 pub use ime::ImeRequest;
-use ime::{platform_event, takes_single_spot, window_area, ImeCommand, WindowIme};
+pub(crate) use ime::{drop_echoes, ImeFilter, WindowIme};
+use ime::{platform_event, takes_single_spot, window_area, ImeCommand};
 pub use settings::WindowSettings;
 pub use surface_size::fit_surface_size;
 

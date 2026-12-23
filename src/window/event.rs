@@ -325,7 +325,8 @@ pub enum Event {
 
     /// Input method composition. Arrives only after a frame asked for the IME with
     /// [`FrameOutput::ime`](super::FrameOutput::ime). While text is being composed the
-    /// window delivers no `KeyPress` or `Text`: those keys belong to the IME.
+    /// window delivers no `KeyPress` or `Text`: those keys belong to the IME. A key's
+    /// text repeating a commit is passed through; `Gui` drops it.
     Ime(ImeEvent),
 
     /// Keyboard focus changed, or the initial focus state after window creation.

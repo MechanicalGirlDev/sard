@@ -4,9 +4,10 @@ use glam::Vec2;
 
 use super::{Gui, Id, Range, Rect, TextResponse, TextStyle};
 use crate::{
+    scene::OffscreenTarget,
     window::event::{Event, ImeEvent, Key, Modifiers, MouseButton},
-    window::ImeRequest,
-    WgpuContext,
+    window::{ImeRequest, WindowIme},
+    ClearState, WgpuContext,
 };
 
 const SIZE: Vec2 = Vec2::new(180.0, 26.0);
@@ -373,5 +374,202 @@ fn the_candidate_area_moves_with_the_field_and_leaves_with_it() -> anyhow::Resul
     anyhow::ensure!(lower.position.1 >= top.position.1 + 40.0);
     // Scrolled out of its clip.
     anyhow::ensure!(placed(&mut gui, &mut text, 150.0).is_none());
+    Ok(())
+}
+
+#[test]
+fn only_the_echo_of_a_commit_is_dropped() -> anyhow::Result<()> {
+    let echo = || Event::Text { text: "a".into() };
+    for (batch, want) in [
+        (vec![commit("a"), echo(), key(Key::A), echo()], "aa"),
+        (vec![echo(), commit("a"), commit("a")], "aa"),
+        (vec![commit("a"), echo(), echo()], "aa"),
+    ] {
+        let (mut gui, mut text, _) = focused("")?;
+        let _ = frame(&mut gui, &mut text, &batch);
+        anyhow::ensure!(text == want, "{batch:?} gave {text:?}");
+    }
+    Ok(())
+}
+
+fn select_all() -> Event {
+    Event::KeyPress {
+        key: Key::A,
+        modifiers: Modifiers {
+            ctrl: true,
+            ..Modifiers::default()
+        },
+        handled: false,
+    }
+}
+
+#[test]
+fn an_empty_or_control_commit_keeps_the_selection() -> anyhow::Result<()> {
+    let (mut gui, mut text, _) = focused("値")?;
+    let _ = frame(&mut gui, &mut text, &[select_all()]);
+    let response = frame(&mut gui, &mut text, &[commit("")]);
+    anyhow::ensure!(text == "値" && !response.changed);
+    let _ = frame(&mut gui, &mut text, &[commit("\r")]);
+    anyhow::ensure!(text == "値", "{text:?}");
+    let _ = frame(&mut gui, &mut text, &[commit("x")]);
+    anyhow::ensure!(text == "x", "the selection was lost: {text:?}");
+    Ok(())
+}
+
+#[test]
+fn a_dead_input_method_gives_back_escape() -> anyhow::Result<()> {
+    let (mut gui, mut text, _) = focused("値")?;
+    let _ = frame(&mut gui, &mut text, &[preedit("に")]);
+    let _ = frame(&mut gui, &mut text, &[commit("\u{1b}")]);
+    anyhow::ensure!(text == "値", "{text:?}");
+    anyhow::ensure!(!gui.has_focus(id()), "Escape did not arrive");
+    anyhow::ensure!(gui.composition(id()).is_none());
+    Ok(())
+}
+
+#[test]
+fn an_abandoned_composition_is_over_once_the_ime_starts_again() -> anyhow::Result<()> {
+    let click = || Event::MousePress {
+        button: MouseButton::Left,
+        position: (20.0, 13.0),
+        modifiers: Modifiers::default(),
+        handled: false,
+    };
+    for restart in [Event::Ime(ImeEvent::Enabled), preedit("ほ")] {
+        let (mut gui, mut text, _) = focused("")?;
+        let _ = frame(&mut gui, &mut text, &[preedit("に")]);
+        let _ = frame(&mut gui, &mut text, &[click()]);
+        let _ = frame(&mut gui, &mut text, &[commit("に")]);
+        anyhow::ensure!(text.is_empty(), "a late commit went in: {text:?}");
+        let _ = frame(&mut gui, &mut text, &[restart.clone(), commit("本")]);
+        anyhow::ensure!(text == "本", "{restart:?}: {text:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn every_way_of_leaving_abandons_the_composition_once() -> anyhow::Result<()> {
+    let session = |gui: &Gui| gui.ime_request().map(|r| r.session);
+    // The window loses focus and has it back within one frame.
+    let (mut gui, mut text, before) = focused("")?;
+    let _ = frame(&mut gui, &mut text, &[preedit("に")]);
+    let away = [
+        Event::Focused { focused: false },
+        Event::Focused { focused: true },
+        commit("に"),
+    ];
+    let _ = frame(&mut gui, &mut text, &away);
+    anyhow::ensure!(text.is_empty() && session(&gui) != Some(before.session));
+    // The field is not drawn for a frame: nothing is left over when it returns.
+    let (mut gui, mut text, before) = focused("")?;
+    let _ = frame(&mut gui, &mut text, &[preedit("に")]);
+    gui.begin_frame(&[], 400, 200, 0.016);
+    let _ = frame(&mut gui, &mut text, &[]);
+    anyhow::ensure!(gui.composition(id()).is_none(), "the preedit came back");
+    anyhow::ensure!(session(&gui) != Some(before.session));
+    // Focus moves to another field: the IME restarts once, not again a frame later.
+    let (mut gui, mut first, _) = focused("")?;
+    let other = Id::new("other");
+    let mut second = String::new();
+    let mut both = |gui: &mut Gui, events: &[Event]| {
+        gui.begin_frame(events, 400, 200, 0.016);
+        let mut ui = gui.root();
+        let _ = ui.text_input_sized(id(), &mut first, SIZE);
+        let _ = ui.text_input_sized(other, &mut second, SIZE);
+    };
+    both(&mut gui, &[preedit("に")]);
+    gui.set_focus(Some(other));
+    both(&mut gui, &[]);
+    let moved = session(&gui);
+    both(&mut gui, &[]);
+    anyhow::ensure!(session(&gui) == moved, "restarted twice");
+    Ok(())
+}
+
+#[test]
+fn the_ime_cursor_counts_bytes() -> anyhow::Result<()> {
+    let (mut gui, mut text, _) = focused("")?;
+    let mut caret = |text_in: &str, byte: usize| {
+        let event = Event::Ime(ImeEvent::Preedit {
+            text: text_in.into(),
+            cursor: Some((byte, byte)),
+        });
+        let _ = frame(&mut gui, &mut text, &[event]);
+        gui.ime_request().map(|r| r.position.0)
+    };
+    let after_one = caret("に", 3);
+    anyhow::ensure!(caret("にほん", 3) == after_one);
+    anyhow::ensure!(caret("にほん", 9) != after_one);
+    Ok(())
+}
+
+#[test]
+fn a_field_that_lost_focus_shows_no_preedit() -> anyhow::Result<()> {
+    // One context for drawing and reading back.
+    let ctx = WgpuContext::new_blocking(None)?;
+    let format = wgpu::TextureFormat::Rgba8Unorm;
+    let target = OffscreenTarget::new(&ctx, 400, 200, format);
+    let drawn = |composing: bool| -> anyhow::Result<Vec<u8>> {
+        let mut gui = Gui::new(&ctx, format);
+        let mut text = String::from("値");
+        gui.set_focus(Some(id()));
+        let _ = frame(&mut gui, &mut text, &[]);
+        if composing {
+            let _ = frame(&mut gui, &mut text, &[preedit("にほんご")]);
+        }
+        gui.set_focus(None);
+        let _ = frame(&mut gui, &mut text, &[]);
+        target
+            .target(&ctx)
+            .clear(ClearState::color([0.0, 0.0, 0.0, 1.0]));
+        let mut encoder = ctx.create_encoder(Some("ime preedit"));
+        gui.render(&ctx, target.view(), &mut encoder)?;
+        ctx.submit([encoder.finish()]);
+        Ok(target.read_pixels(&ctx))
+    };
+    anyhow::ensure!(drawn(true)? == drawn(false)?);
+    Ok(())
+}
+
+#[test]
+fn a_scrolled_field_is_clicked_where_it_is_drawn() -> anyhow::Result<()> {
+    let long = "a".repeat(80);
+    let (mut gui, mut text, end) = focused(&long)?;
+    anyhow::ensure!((end.position.0 - (RIGHT - 1.0)).abs() < 0.01, "{end:?}");
+    let scroll = width(&mut gui, &long) + 1.0 - (RIGHT - LEFT);
+    let at = (LEFT - scroll + width(&mut gui, &"a".repeat(70)), 13.0);
+    let press = Event::MousePress {
+        button: MouseButton::Left,
+        position: at,
+        modifiers: Modifiers::default(),
+        handled: false,
+    };
+    let release = Event::MouseRelease {
+        button: MouseButton::Left,
+        position: at,
+        modifiers: Modifiers::default(),
+        handled: false,
+    };
+    let _ = frame(&mut gui, &mut text, &[press]);
+    let _ = frame(&mut gui, &mut text, &[release]);
+    let _ = frame(&mut gui, &mut text, &[Event::Text { text: "X".into() }]);
+    anyhow::ensure!(text.find('X') == Some(70), "{:?}", text.find('X'));
+    // Back at the start the field is no longer scrolled.
+    let _ = frame(&mut gui, &mut text, &[key(Key::Home)]);
+    let home = gui.ime_request().map(|r| r.position.0);
+    anyhow::ensure!(home == Some(LEFT), "{home:?}");
+    Ok(())
+}
+
+#[test]
+fn the_window_and_the_gui_together_drop_one_echo() -> anyhow::Result<()> {
+    let echo = || Event::Text { text: "a".into() };
+    let (mut gui, mut text, request) = focused("")?;
+    let mut window = WindowIme::default();
+    drop(window.update(Some(request)));
+    let mut pending = vec![commit("a"), echo(), key(Key::A), echo()];
+    let events = window.take_events(&mut pending);
+    let _ = frame(&mut gui, &mut text, &events);
+    anyhow::ensure!(text == "aa", "{text:?}");
     Ok(())
 }

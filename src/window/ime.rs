@@ -28,11 +28,11 @@ pub(crate) struct ImeFilter {
 
 impl ImeFilter {
     /// Keep what the application should see of one frame's events: no typing or key
-    /// press while composing, no editing key in the frame that ends a composition, and
-    /// one copy of text reported both as a commit and as a key's text.
+    /// press while composing, and no editing key in the frame that ends a composition.
     ///
     /// Without `allowed` (no text field asked for the IME) nothing is composing and no
-    /// key is removed, whatever the platform still reports.
+    /// key is removed, whatever the platform still reports. Filtering twice removes
+    /// nothing more, as the window and the GUI both do.
     pub(crate) fn frame(&mut self, events: &mut Vec<Event>, allowed: bool) {
         strip_control_commits(events);
         if !allowed {
@@ -40,42 +40,23 @@ impl ImeFilter {
             return;
         }
         let mut ended = false;
-        let mut committed: Option<String> = None;
-        let mut typed: Option<String> = None;
         events.retain(|event| match event {
             Event::Ime(ImeEvent::Preedit { text, .. }) => {
                 ended |= self.composing && text.is_empty();
                 self.composing = !text.is_empty();
                 true
             }
-            Event::Ime(ImeEvent::Commit(text)) => {
+            Event::Ime(ImeEvent::Commit(_)) => {
                 ended |= self.composing;
                 self.composing = false;
-                if typed.take().as_ref() == Some(text) {
-                    return false;
-                }
-                committed = Some(text.clone());
                 true
             }
             Event::Ime(ImeEvent::Disabled) | Event::Focused { focused: false } => {
                 self.composing = false;
                 true
             }
-            Event::KeyPress { key, .. } => {
-                typed = None;
-                !(self.composing || ended && edits(*key))
-            }
-            Event::Text { text } => {
-                if self.composing {
-                    false
-                } else if committed.as_ref() == Some(text) {
-                    committed = None;
-                    false
-                } else {
-                    typed = Some(text.clone());
-                    true
-                }
-            }
+            Event::KeyPress { key, .. } => !(self.composing || ended && edits(*key)),
+            Event::Text { .. } => !self.composing,
             _ => true,
         });
     }
@@ -84,6 +65,37 @@ impl ImeFilter {
     pub(crate) fn reset(&mut self) {
         *self = Self::default();
     }
+}
+
+/// Keep one copy of text reported both as a commit and as a key's text. Unlike the
+/// filter this must see a frame's events only once: a second pass would take a real
+/// keystroke for the echo.
+pub(crate) fn drop_echoes(events: &mut Vec<Event>) {
+    let mut committed: Option<String> = None;
+    let mut typed: Option<String> = None;
+    events.retain(|event| match event {
+        Event::Ime(ImeEvent::Commit(text)) => {
+            if typed.take().as_ref() == Some(text) {
+                return false;
+            }
+            committed = Some(text.clone());
+            true
+        }
+        Event::KeyPress { .. } => {
+            typed = None;
+            true
+        }
+        Event::Text { text } => {
+            if committed.as_ref() == Some(text) {
+                committed = None;
+                false
+            } else {
+                typed = Some(text.clone());
+                true
+            }
+        }
+        _ => true,
+    });
 }
 
 /// Keep control characters out of commits. An input method that dies while composing
@@ -374,19 +386,24 @@ mod tests {
 
     #[test]
     fn the_same_characters_are_not_delivered_twice() {
-        let mut filter = ImeFilter::default();
-        let kept = run(&mut filter, vec![commit("あ"), key(Key::A), text("あ")]);
+        let echoes = |mut events: Vec<Event>| {
+            drop_echoes(&mut events);
+            names(&events)
+        };
+        let kept = echoes(vec![commit("あ"), key(Key::A), text("あ")]);
         assert_eq!(kept, ["commit:あ", "A"]);
-        let kept = run(&mut filter, vec![key(Key::A), text("い"), commit("い")]);
+        let kept = echoes(vec![key(Key::A), text("い"), commit("い")]);
         assert_eq!(kept, ["A", "text:い"]);
         // Two keystrokes that happen to match are two characters.
-        let kept = run(
-            &mut filter,
-            vec![key(Key::A), text("a"), key(Key::A), text("a")],
-        );
+        let kept = echoes(vec![key(Key::A), text("a"), key(Key::A), text("a")]);
         assert_eq!(kept, ["A", "text:a", "A", "text:a"]);
-        let kept = run(&mut filter, vec![commit("う"), commit("う")]);
+        let kept = echoes(vec![commit("う"), commit("う")]);
         assert_eq!(kept, ["commit:う", "commit:う"]);
+        // One commit has one echo, and one typed text absorbs one commit.
+        let kept = echoes(vec![commit("a"), text("a"), key(Key::A), text("a")]);
+        assert_eq!(kept, ["commit:a", "A", "text:a"]);
+        let kept = echoes(vec![text("a"), commit("a"), commit("a")]);
+        assert_eq!(kept, ["text:a", "commit:a"]);
     }
 
     #[test]

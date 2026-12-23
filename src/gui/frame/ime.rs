@@ -2,7 +2,7 @@
 
 use super::{Gui, Id, Rect};
 use crate::window::event::{Event, ImeEvent};
-use crate::window::{ImeFilter, ImeRequest};
+use crate::window::{drop_echoes, ImeFilter, ImeRequest};
 
 #[derive(Default)]
 pub(super) struct ImeState {
@@ -47,6 +47,9 @@ impl Gui {
         let ime = &mut self.ime;
         ime.owner = ime.request.take().map(|(id, _)| id);
         ime.filter.frame(events, ime.owner.is_some());
+        if ime.owner.is_some() {
+            drop_echoes(events);
+        }
         if ime
             .composition
             .as_ref()
