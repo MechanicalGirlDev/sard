@@ -128,6 +128,7 @@ impl Ui<'_> {
             }
         }
         if enabled && r.double_clicked {
+            self.gui().select_all_text(edit_id, text.chars().count());
             self.gui().set_string(edit_id, Some(text.clone()));
             self.gui().request_focus(edit_id);
             self.gui().clear_active();
