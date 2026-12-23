@@ -2,7 +2,7 @@
 
 use glam::Vec2;
 
-use super::{Gui, Id, Range, Rect, TextResponse};
+use super::{Gui, Id, Range, Rect, TextResponse, TextStyle};
 use crate::{
     window::event::{Event, ImeEvent, Key, Modifiers, MouseButton},
     window::ImeRequest,
@@ -10,6 +10,14 @@ use crate::{
 };
 
 const SIZE: Vec2 = Vec2::new(180.0, 26.0);
+/// The horizontal extent of the text inside a field of `SIZE` at the window's edge.
+const LEFT: f32 = 5.0;
+const RIGHT: f32 = SIZE.x - LEFT;
+
+fn width(gui: &mut Gui, text: &str) -> f32 {
+    let size = gui.style().font_size;
+    gui.measure_styled(text, size, TextStyle::MONO).x
+}
 
 fn gui() -> anyhow::Result<Gui> {
     let ctx = WgpuContext::new_blocking(None)?;
@@ -317,31 +325,35 @@ fn the_candidate_area_follows_the_caret() -> anyhow::Result<()> {
     let _ = frame(&mut gui, &mut text, &[broken]);
     anyhow::ensure!(gui.ime_request().is_some());
 
-    // Long text scrolls so that the caret, and the candidates, stay in the field.
-    let (mut gui, mut text, _) = focused(&"長".repeat(80))?;
+    // Long text scrolls so that the caret, and the candidates, stay in the field. Glyph
+    // widths depend on the host's fonts, so positions come from measured text.
+    let long = "長".repeat(80);
+    let (mut gui, mut text, _) = focused(&long)?;
     let _ = frame(&mut gui, &mut text, &[preedit("末尾")]);
-    let request = gui.ime_request().ok_or_else(|| anyhow::anyhow!("none"))?;
-    anyhow::ensure!(
-        request.position.0 > 100.0 && request.position.0 <= SIZE.x,
-        "{request:?}"
-    );
+    let at = |gui: &Gui| gui.ime_request().map_or(f32::NAN, |r| r.position.0);
+    let near = |a: f32, b: f32| (a - b).abs() < 0.01;
+    // The caret after the preedit sits at the right edge.
+    anyhow::ensure!(near(at(&gui), RIGHT - 1.0), "{}", at(&gui));
     // During conversion the IME cursor sits at the start of the preedit; the rest of
-    // the preedit stays in view too.
-    let converting = Event::Ime(ImeEvent::Preedit {
-        text: "末尾".into(),
-        cursor: Some((0, 0)),
-    });
-    let _ = frame(&mut gui, &mut text, &[converting]);
-    let start = gui.ime_request().ok_or_else(|| anyhow::anyhow!("none"))?;
-    anyhow::ensure!(start.position.0 < 160.0, "{start:?}");
-    // A longer candidate for the same clause still shows as a whole.
-    let longer = Event::Ime(ImeEvent::Preedit {
-        text: "末尾".repeat(3),
-        cursor: Some((0, 0)),
-    });
-    let _ = frame(&mut gui, &mut text, &[longer]);
-    let start = gui.ime_request().ok_or_else(|| anyhow::anyhow!("none"))?;
-    anyhow::ensure!(start.position.0 < 120.0, "{start:?}");
+    // the preedit stays in view too, also when a candidate is longer.
+    for converted in ["末尾".to_owned(), "末尾".repeat(3)] {
+        let preedit = Event::Ime(ImeEvent::Preedit {
+            text: converted.clone(),
+            cursor: Some((0, 0)),
+        });
+        let _ = frame(&mut gui, &mut text, &[preedit]);
+        let width = width(&mut gui, &format!("{long}{converted}")) - width(&mut gui, &long);
+        anyhow::ensure!(
+            width < RIGHT - LEFT,
+            "the preedit must fit the field: {width}"
+        );
+        anyhow::ensure!(
+            near(at(&gui), RIGHT - 1.0 - width),
+            "{} with {width}",
+            at(&gui)
+        );
+    }
+    let _ = frame(&mut gui, &mut text, &[preedit(""), key(Key::Escape)]);
     Ok(())
 }
 
