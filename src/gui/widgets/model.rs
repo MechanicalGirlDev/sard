@@ -105,8 +105,42 @@ pub struct TextResponse {
     pub response: Response,
     /// The text changed this frame.
     pub changed: bool,
-    /// Enter was pressed while focused.
+    /// Enter was pressed while focused. A number field also sets it when Tab or losing
+    /// focus commits the draft, as chosen by [`NumberCommit`].
     pub submitted: bool,
+    /// Why a number field's draft could not be committed this frame.
+    pub rejected: Option<NumberReject>,
+}
+
+/// Which gestures, besides Enter, commit a number field's typed draft.
+///
+/// A draft that a gesture leaves without committing is kept in the field, outlined in
+/// the danger colour; then only Enter commits it and only Escape discards it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NumberCommit {
+    /// Tab / Shift+Tab commit before moving on.
+    pub on_tab: bool,
+    /// A click elsewhere commits.
+    pub on_blur: bool,
+}
+
+impl Default for NumberCommit {
+    /// Losing focus commits; Tab alone never does.
+    fn default() -> Self {
+        Self {
+            on_tab: false,
+            on_blur: true,
+        }
+    }
+}
+
+/// Why typed text is not a value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NumberReject {
+    /// The text does not parse as a number.
+    NotANumber,
+    /// Infinity or NaN.
+    NotFinite,
 }
 
 /// Inclusive numeric range.

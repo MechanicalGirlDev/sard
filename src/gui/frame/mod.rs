@@ -67,6 +67,13 @@ pub struct Gui {
     active_layer: usize,
     focus: Option<Id>,
     focus_next: Option<Id>,
+    /// Input fields built this frame / last frame, in build order.
+    tab_stops: Vec<Id>,
+    tab_stops_prev: Vec<Id>,
+    /// Tab (`false`) or Shift+Tab (`true`) pressed this frame and not yet refused.
+    tab_pending: Option<bool>,
+    /// The field that received focus from Tab this frame.
+    tab_arrived: Option<Id>,
     hover_since: Option<(Id, f32)>,
     tooltip: Option<(String, Vec2)>,
     wants_pointer: bool,
@@ -131,6 +138,10 @@ impl Gui {
             active_layer: LAYER_BASE,
             focus: None,
             focus_next: None,
+            tab_stops: Vec::new(),
+            tab_stops_prev: Vec::new(),
+            tab_pending: None,
+            tab_arrived: None,
             hover_since: None,
             tooltip: None,
             wants_pointer: false,

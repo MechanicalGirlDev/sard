@@ -80,4 +80,4 @@ pub use tree_drag::{TreeDrag, TreeDrop, TreeDropPosition};
 #[cfg(feature = "window")]
 pub use types::{Align, Dir, Id, Rect, Response, Sense};
 #[cfg(feature = "window")]
-pub use widgets::{ButtonKind, ButtonStyle, Range, TextResponse};
+pub use widgets::{ButtonKind, ButtonStyle, NumberCommit, NumberReject, Range, TextResponse};

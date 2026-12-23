@@ -1,6 +1,6 @@
 use super::{
-    button_index, Cursor, Event, Gui, Key, ModalDismissal, MouseButton, Vec2, DOUBLE_CLICK,
-    LAYER_BASE,
+    button_index, Cursor, Event, Gui, Id, Key, ModalDismissal, MouseButton, Rect, Vec2,
+    DOUBLE_CLICK, LAYER_BASE, LAYER_POPUP,
 };
 
 impl Gui {
@@ -130,6 +130,7 @@ impl Gui {
             // A press anywhere defocuses; the field under the pointer re-claims focus.
             self.focus = None;
         }
+        self.move_tab_focus();
         // A capture ends on the release frame *after* widgets have seen it (so a click can
         // complete); anything still active with the button up is stale.
         if !self.down[0] && !self.released[0] {
@@ -149,6 +150,61 @@ impl Gui {
             l.finish();
         }
         self.text.begin_frame();
+    }
+
+    /// Apply last frame's Tab to the fields it built, then take this frame's.
+    fn move_tab_focus(&mut self) {
+        core::mem::swap(&mut self.tab_stops, &mut self.tab_stops_prev);
+        self.tab_stops.clear();
+        self.tab_arrived = None;
+        let pending = self.tab_pending.take();
+        // A click in the same frame wins over the keyboard.
+        if let Some(backward) = pending.filter(|_| !self.pressed[0]) {
+            let stops = &self.tab_stops_prev;
+            let len = stops.len();
+            let at = self
+                .focus
+                .and_then(|id| stops.iter().position(|stop| *stop == id));
+            let next = match at {
+                _ if len == 0 => None,
+                Some(i) if backward => Some(stops[(i + len - 1) % len]),
+                Some(i) => Some(stops[(i + 1) % len]),
+                None if backward => Some(stops[len - 1]),
+                None => Some(stops[0]),
+            };
+            if let Some(next) = next.filter(|next| self.focus != Some(*next)) {
+                self.focus = Some(next);
+                self.tab_arrived = Some(next);
+            }
+        }
+        self.tab_pending = self.text_input.tab();
+    }
+
+    /// Offer an input field to Tab navigation. Hidden fields and fields behind a popup
+    /// or modal are left out.
+    pub(crate) fn tab_stop(&mut self, id: Id, rect: Rect) {
+        let open = self.layer == LAYER_POPUP
+            || (self.modal.is_none() && !self.modal_blocked_frame && self.popups_prev.is_empty());
+        if open && self.clip_rect().contains(rect.center()) {
+            self.tab_stops.push(id);
+        }
+    }
+
+    /// Whether Tab is about to take focus from the field `id` to another one.
+    pub(crate) fn tab_leaving(&self, id: Id) -> bool {
+        self.focus == Some(id)
+            && self.tab_pending.is_some()
+            && self.tab_stops_prev.iter().any(|stop| *stop != id)
+    }
+
+    /// Keep focus where it is (the focused field refuses to be left).
+    pub(crate) fn refuse_tab(&mut self) {
+        self.tab_pending = None;
+    }
+
+    /// Whether Tab gave `id` the focus this frame.
+    pub(crate) fn tab_arrived(&self, id: Id) -> bool {
+        self.tab_arrived == Some(id)
     }
 
     // ----- input accessors ------------------------------------------------------------

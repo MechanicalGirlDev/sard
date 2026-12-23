@@ -1,4 +1,11 @@
-use super::{Cursor, Key, Range, Rect, Response, Sense, TextResponse, TextStyle, Ui, Vec2};
+use super::{
+    Cursor, Id, Key, NumberCommit, NumberReject, Range, Rect, Response, Sense, TextResponse,
+    TextStyle, Ui, Vec2,
+};
+
+/// Number-field draft states; an untouched one is zero.
+const EDITED: f32 = 1.0;
+const HELD: f32 = 2.0;
 
 impl Ui<'_> {
     // ----- numbers -----------------------------------------------------------------
@@ -69,9 +76,9 @@ impl Ui<'_> {
         self.drag_value_edit(value, speed, range, decimals).response
     }
 
-    /// Drag a number or double-click to edit it. Valid finite text commits on Enter or
-    /// focus loss; Escape cancels. `changed` reports changes to the numeric value,
-    /// and `submitted` reports a successful text commit.
+    /// Drag a number, or double-click / Tab to it to type a new one over the selected
+    /// text. Enter commits, Escape returns to the value, and by default so does losing
+    /// focus; Tab moves on without committing. See [`Self::drag_value_edit_with`].
     pub fn drag_value_edit(
         &mut self,
         value: &mut f32,
@@ -79,37 +86,114 @@ impl Ui<'_> {
         range: Range,
         decimals: usize,
     ) -> TextResponse {
+        self.drag_value_edit_with(value, speed, range, decimals, NumberCommit::default())
+    }
+
+    /// [`Self::drag_value_edit`] with a choice of committing gestures. A draft that is
+    /// not a finite number is reported in `rejected` and Tab does not leave it. A field
+    /// nobody typed into never rewrites `value`. Committed numbers are clamped to `range`.
+    pub fn drag_value_edit_with(
+        &mut self,
+        value: &mut f32,
+        speed: f32,
+        range: Range,
+        decimals: usize,
+        commit: NumberCommit,
+    ) -> TextResponse {
         let style = self.style().clone();
         let id = self.next_widget_id("drag");
         let edit_id = id.with("edit");
+        let state_id = id.with("state");
         let before = *value;
         let size = self.resolve_size(Vec2::new(80.0, style.control_height));
-        let editing = self.gui().string(edit_id).is_some();
-        if editing {
-            let mut buf = self.gui().string(edit_id).cloned().unwrap_or_default();
+        if self.enabled() && self.gui().tab_arrived(edit_id) && self.gui().string(edit_id).is_none()
+        {
+            self.begin_number_edit(edit_id, state_id, *value, decimals);
+        }
+        if let Some(mut buf) = self.gui().string(edit_id).cloned() {
             let t = self.text_field(edit_id, &mut buf, size, "");
             let focused = self.gui().has_focus(edit_id);
-            let cancelled = !self.enabled() || self.gui().key_pressed(Key::Escape);
-            let parsed = buf.trim().parse::<f32>().ok().filter(|v| v.is_finite());
-            let commit = !cancelled && (t.submitted || !focused);
-            let submitted = commit && parsed.is_some();
-            if cancelled || submitted || !focused {
-                if submitted {
-                    if let Some(v) = parsed {
-                        *value = range.clamp(v);
+            let state = self.gui().scalar(state_id);
+            // Typing the shown text again changes nothing on screen but is still an entry.
+            let retyped = focused && self.gui().typed().chars().any(|c| !c.is_control());
+            let edited = t.changed || retyped || state >= EDITED;
+            let mut held = state >= HELD;
+            let parsed = match buf.trim().parse::<f32>() {
+                Ok(v) if v.is_finite() => Ok(v),
+                Ok(_) => Err(NumberReject::NotFinite),
+                Err(_) => Err(NumberReject::NotANumber),
+            };
+            // `Some(apply)` ends the edit.
+            let mut close = None;
+            let mut submitted = false;
+            let mut rejected = None;
+            if !self.enabled() || self.gui().key_pressed(Key::Escape) {
+                close = Some(false);
+            } else if t.submitted {
+                match parsed {
+                    Ok(_) => {
+                        submitted = true;
+                        close = Some(edited);
                     }
+                    Err(reason) => rejected = Some(reason),
+                }
+            } else if self.gui().tab_leaving(edit_id) {
+                if !edited {
+                    close = Some(false);
+                } else if let Err(reason) = parsed {
+                    rejected = Some(reason);
+                    self.gui().refuse_tab();
+                } else if commit.on_tab {
+                    submitted = true;
+                    close = Some(true);
+                } else {
+                    held = true;
+                }
+            } else if !focused {
+                if !edited {
+                    close = Some(false);
+                } else if !held && commit.on_blur {
+                    submitted = parsed.is_ok();
+                    rejected = parsed.err();
+                    close = Some(submitted);
+                } else {
+                    held = true;
+                }
+            }
+            if let Some(apply) = close {
+                if let (true, Ok(v)) = (apply, parsed) {
+                    *value = range.clamp(v);
                 }
                 self.gui().set_string(edit_id, None);
-                if focused {
+                // Tab still needs to know where it starts from.
+                if focused && !self.gui().tab_leaving(edit_id) {
                     self.gui().set_focus(None);
                 }
             } else {
                 self.gui().set_string(edit_id, Some(buf));
+                let state = if held {
+                    HELD
+                } else if edited {
+                    EDITED
+                } else {
+                    0.0
+                };
+                self.gui().set_scalar(state_id, state);
+                if held && !focused {
+                    // Not applied: say so.
+                    self.gui().paint_rounded_rect_outline(
+                        t.response.rect,
+                        style.radius.field,
+                        1.0,
+                        style.palette.danger,
+                    );
+                }
             }
             return TextResponse {
                 response: t.response,
                 changed: value.to_bits() != before.to_bits(),
                 submitted,
+                rejected,
             };
         }
         let text = format!("{value:.decimals$}");
@@ -118,6 +202,9 @@ impl Ui<'_> {
             .measure_styled(&text, style.font_size, TextStyle::MONO);
         let r = self.allocate_response(size, Sense::DRAG, id);
         let enabled = self.enabled();
+        if enabled {
+            self.gui().tab_stop(edit_id, r.rect);
+        }
         if r.pressed {
             self.gui().set_scalar(id.with("start_value"), *value);
         }
@@ -128,8 +215,7 @@ impl Ui<'_> {
             }
         }
         if enabled && r.double_clicked {
-            self.gui().select_all_text(edit_id, text.chars().count());
-            self.gui().set_string(edit_id, Some(text.clone()));
+            self.begin_number_edit(edit_id, state_id, *value, decimals);
             self.gui().request_focus(edit_id);
             self.gui().clear_active();
         }
@@ -157,7 +243,17 @@ impl Ui<'_> {
             response: r,
             changed: value.to_bits() != before.to_bits(),
             submitted: false,
+            rejected: None,
         }
+    }
+
+    /// Start typing into a number field, with the whole value selected.
+    fn begin_number_edit(&mut self, edit_id: Id, state_id: Id, value: f32, decimals: usize) {
+        let text = format!("{value:.decimals$}");
+        let gui = self.gui();
+        gui.select_all_text(edit_id, text.chars().count());
+        gui.set_scalar(state_id, 0.0);
+        gui.set_string(edit_id, Some(text));
     }
 
     /// A progress bar (`0..=1`): a sunken groove with an accent fill.

@@ -1,10 +1,10 @@
-//! Controls a first-time user relies on.
+//! Menu sizing, number entry, Tab navigation and overflowing dock tabs.
 
 use glam::Vec2;
 
-use super::{Gui, TextStyle};
+use super::{Gui, NumberCommit, NumberReject, Range, TextResponse, TextStyle};
 use crate::{
-    window::event::{Event, Modifiers, MouseButton},
+    window::event::{Event, Key, Modifiers, MouseButton},
     WgpuContext,
 };
 
@@ -29,6 +29,222 @@ fn release(at: Vec2) -> Event {
         modifiers: Modifiers::default(),
         handled: false,
     }
+}
+
+fn key(key: Key, shift: bool) -> Event {
+    Event::KeyPress {
+        key,
+        modifiers: Modifiers {
+            shift,
+            ..Modifiers::default()
+        },
+        handled: false,
+    }
+}
+
+fn typed(text: &str) -> Event {
+    Event::Text { text: text.into() }
+}
+
+/// Three 80x22 number fields, the middle one optionally disabled.
+struct Fields {
+    gui: Gui,
+    values: [f32; 3],
+    commit: NumberCommit,
+    disable_middle: bool,
+}
+
+impl Fields {
+    fn new() -> anyhow::Result<Self> {
+        let mut this = Self {
+            gui: gui()?,
+            values: [0.0, 1.0, 2.0],
+            commit: NumberCommit::default(),
+            disable_middle: false,
+        };
+        this.frame(&[]);
+        Ok(this)
+    }
+
+    fn frame(&mut self, events: &[Event]) -> Vec<TextResponse> {
+        self.gui.begin_frame(events, 400, 200, 0.016);
+        let mut ui = self.gui.root();
+        let mut out = Vec::new();
+        for (i, value) in self.values.iter_mut().enumerate() {
+            ui.set_enabled(!(self.disable_middle && i == 1));
+            out.push(ui.drag_value_edit_with(value, 0.1, Range::new(-10.0, 10.0), 3, self.commit));
+        }
+        out
+    }
+
+    /// One frame for the events and one for focus to settle.
+    fn send(&mut self, events: &[Event]) -> Vec<TextResponse> {
+        let first = self.frame(events);
+        self.frame(&[]);
+        first
+    }
+
+    fn center(&mut self, field: usize) -> Vec2 {
+        self.frame(&[])[field].response.rect.center()
+    }
+
+    fn double_click(&mut self, field: usize) {
+        let at = self.center(field);
+        self.frame(&[press(at), release(at)]);
+        self.frame(&[press(at)]);
+        self.frame(&[release(at)]);
+        self.frame(&[]);
+    }
+
+    fn click_outside(&mut self) {
+        let at = Vec2::new(380.0, 180.0);
+        self.send(&[press(at), release(at)]);
+    }
+}
+
+#[test]
+fn typing_replaces_the_whole_number() -> anyhow::Result<()> {
+    let mut f = Fields::new()?;
+    f.double_click(0);
+    f.send(&[typed("5")]);
+    let out = f.send(&[key(Key::Enter, false)]);
+    anyhow::ensure!(out[0].submitted, "Enter did not commit");
+    anyhow::ensure!(
+        f.values[0] == 5.0,
+        "typed text was appended: {}",
+        f.values[0]
+    );
+    Ok(())
+}
+
+#[test]
+fn escape_returns_to_the_value() -> anyhow::Result<()> {
+    let mut f = Fields::new()?;
+    f.double_click(1);
+    f.send(&[typed("7")]);
+    f.send(&[key(Key::Escape, false)]);
+    f.click_outside();
+    anyhow::ensure!(f.values[1] == 1.0, "Escape kept {}", f.values[1]);
+    Ok(())
+}
+
+#[test]
+fn tab_alone_never_commits_and_keeps_the_draft() -> anyhow::Result<()> {
+    let mut f = Fields::new()?;
+    f.double_click(0);
+    f.send(&[typed("5")]);
+    f.send(&[key(Key::Tab, false)]);
+    anyhow::ensure!(f.values[0] == 0.0, "Tab committed {}", f.values[0]);
+    // The next field is open with its value selected.
+    f.send(&[typed("6")]);
+    f.send(&[key(Key::Enter, false)]);
+    anyhow::ensure!(f.values == [0.0, 6.0, 2.0], "{:?}", f.values);
+    // Neither a click elsewhere nor a click on the draft commits it.
+    f.click_outside();
+    let at = f.center(0);
+    f.send(&[press(at), release(at)]);
+    f.click_outside();
+    anyhow::ensure!(f.values[0] == 0.0, "a click committed {}", f.values[0]);
+    // Enter does, and the draft was still there.
+    f.send(&[press(at), release(at)]);
+    f.send(&[key(Key::Enter, false)]);
+    anyhow::ensure!(f.values[0] == 5.0, "the draft was lost: {}", f.values[0]);
+    Ok(())
+}
+
+#[test]
+fn tab_and_shift_tab_walk_enabled_fields() -> anyhow::Result<()> {
+    let mut f = Fields::new()?;
+    f.disable_middle = true;
+    f.commit.on_tab = true;
+    f.frame(&[]);
+    // From nowhere to the first, over the disabled one to the third, and back.
+    for (value, shift) in [("3", false), ("5", false), ("4", true)] {
+        f.send(&[key(Key::Tab, shift)]);
+        f.send(&[typed(value)]);
+    }
+    f.send(&[key(Key::Enter, false)]);
+    anyhow::ensure!(f.values == [4.0, 1.0, 5.0], "{:?}", f.values);
+    Ok(())
+}
+
+#[test]
+fn opted_in_tab_commits_and_moves() -> anyhow::Result<()> {
+    let mut f = Fields::new()?;
+    f.commit.on_tab = true;
+    f.double_click(0);
+    f.send(&[typed("5")]);
+    let out = f.send(&[key(Key::Tab, false)]);
+    anyhow::ensure!(out[0].submitted && f.values[0] == 5.0, "{:?}", f.values);
+    // Text typed in the same frame as Tab belongs to the next field.
+    f.frame(&[key(Key::Tab, false), typed("8")]);
+    f.frame(&[]);
+    f.send(&[key(Key::Enter, false)]);
+    anyhow::ensure!(f.values == [5.0, 1.0, 8.0], "{:?}", f.values);
+    Ok(())
+}
+
+#[test]
+fn an_untouched_field_is_never_rewritten() -> anyhow::Result<()> {
+    let mut f = Fields::new()?;
+    f.values[0] = 0.123_456;
+    f.commit.on_tab = true;
+    f.double_click(0);
+    f.send(&[key(Key::Tab, false)]);
+    f.send(&[key(Key::Tab, false)]);
+    f.double_click(0);
+    f.click_outside();
+    f.double_click(0);
+    f.send(&[key(Key::Enter, false)]);
+    anyhow::ensure!(f.values == [0.123_456, 1.0, 2.0], "{:?}", f.values);
+    Ok(())
+}
+
+#[test]
+fn a_retyped_number_is_applied_even_if_the_value_moved_meanwhile() -> anyhow::Result<()> {
+    let mut f = Fields::new()?;
+    f.double_click(0);
+    // Live feedback moves the value while the operator types what was shown before.
+    f.values[0] = 0.5;
+    f.send(&[typed("0.000")]);
+    f.send(&[key(Key::Enter, false)]);
+    anyhow::ensure!(
+        f.values[0] == 0.0,
+        "the typed number was dropped: {}",
+        f.values[0]
+    );
+    Ok(())
+}
+
+#[test]
+fn invalid_text_reports_why_and_holds_tab() -> anyhow::Result<()> {
+    let mut f = Fields::new()?;
+    for (text, reason) in [
+        ("x", NumberReject::NotANumber),
+        ("inf", NumberReject::NotFinite),
+    ] {
+        f.double_click(0);
+        f.send(&[typed(text)]);
+        let out = f.send(&[key(Key::Tab, false)]);
+        anyhow::ensure!(out[0].rejected == Some(reason), "{:?}", out[0].rejected);
+        // Focus stayed: Enter is still answered by this field.
+        let out = f.send(&[key(Key::Enter, false)]);
+        anyhow::ensure!(out[0].rejected == Some(reason) && !out[0].submitted);
+        f.send(&[key(Key::Escape, false)]);
+    }
+    anyhow::ensure!(f.values == [0.0, 1.0, 2.0], "{:?}", f.values);
+    Ok(())
+}
+
+#[test]
+fn a_blur_commit_can_be_turned_off() -> anyhow::Result<()> {
+    let mut f = Fields::new()?;
+    f.commit.on_blur = false;
+    f.double_click(0);
+    f.send(&[typed("5")]);
+    f.click_outside();
+    anyhow::ensure!(f.values[0] == 0.0, "a click committed {}", f.values[0]);
+    Ok(())
 }
 
 /// Returns, per row, whether it was activated.

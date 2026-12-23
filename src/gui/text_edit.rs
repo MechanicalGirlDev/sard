@@ -26,6 +26,8 @@ impl TextEdit {
 #[derive(Default)]
 pub(super) struct TextInput {
     events: Vec<Event>,
+    /// Events typed after a Tab: they belong to the field it moves to.
+    deferred: Vec<Event>,
     // Keep ownership alive so other Linux applications can request copied text.
     clipboard: Option<arboard::Clipboard>,
 }
@@ -33,12 +35,21 @@ pub(super) struct TextInput {
 impl TextInput {
     pub(super) fn update(&mut self, events: &[Event]) {
         self.events.clear();
+        self.events.append(&mut self.deferred);
         self.events.extend(
             events
                 .iter()
                 .filter(|event| matches!(event, Event::KeyPress { .. } | Event::Text { .. }))
                 .cloned(),
         );
+        if let Some(at) = self.events.iter().position(|e| tab_direction(e).is_some()) {
+            self.deferred = self.events.split_off(at + 1);
+        }
+    }
+
+    /// This frame's Tab (`false`) or Shift+Tab (`true`).
+    pub(super) fn tab(&self) -> Option<bool> {
+        self.events.last().and_then(tab_direction)
     }
 
     fn clipboard(&mut self) -> Result<&mut arboard::Clipboard, arboard::Error> {
@@ -141,6 +152,18 @@ impl TextInput {
             *text = edited;
         }
         (changed, submitted)
+    }
+}
+
+/// `Some(backward)` for a Tab that moves between fields.
+fn tab_direction(event: &Event) -> Option<bool> {
+    match event {
+        Event::KeyPress {
+            key: Key::Tab,
+            modifiers,
+            ..
+        } if !modifiers.ctrl && !modifiers.alt => Some(modifiers.shift),
+        _ => None,
     }
 }
 
