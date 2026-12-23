@@ -1,4 +1,4 @@
-use super::{Gui, Rect, LAYER_POPUP};
+use super::{ime::bounds_rect, Gui, Rect, LAYER_POPUP};
 use crate::gui::{
     primitive::{PrimitivePaintRange, PrimitivePaintScope},
     text::{TextPaintRange, TextPaintScope},
@@ -21,9 +21,12 @@ pub(crate) struct PaintScope {
     first_popup: usize,
     primitives: PrimitivePaintScope,
     text: TextPaintScope,
+    /// An IME request older than the scope does not move with it.
+    ime_asked: bool,
 }
 
 pub(crate) struct PopupPaintScope {
+    ime_asked: bool,
     first_rect: usize,
     first_popup: usize,
     placement: PopupPlacement,
@@ -56,6 +59,7 @@ impl Gui {
             kind: ScopeKind::Body,
         });
         PaintScope {
+            ime_asked: self.ime_asked(),
             layer: self.layer,
             first_popup: self.anchored_popups.len(),
             primitives: self.layers[self.layer].begin_paint_scope(),
@@ -75,6 +79,7 @@ impl Gui {
             .filter(|_| scope.layer == LAYER_POPUP)
             .map(|popup| &popup.paint.1)
             .collect();
+        let enclosing = scope.primitives.enclosing().map(bounds_rect);
         self.layers[scope.layer].end_paint_scope(
             scope.primitives,
             offset.to_array(),
@@ -82,8 +87,12 @@ impl Gui {
         );
         self.text
             .end_paint_scope(scope.text, offset.to_array(), &excluded_text);
+        if !scope.ime_asked {
+            self.move_ime(scope.layer, None, offset, enclosing);
+        }
         let window = self.size;
         let clip = Some([0.0, 0.0, window.x, window.y]);
+        let mut shifts = Vec::new();
         for popup in &mut self.anchored_popups[scope.first_popup..] {
             let shift = match &mut popup.placement {
                 PopupPlacement::Anchored { anchor, rect } => {
@@ -96,11 +105,18 @@ impl Gui {
                 PopupPlacement::Menu => offset,
                 PopupPlacement::Window => Vec2::ZERO,
             };
+            shifts.push(shift);
             self.layers[LAYER_POPUP].translate_paint_range(&popup.paint.0, shift.to_array(), clip);
             self.text
                 .translate_paint_range(&popup.paint.1, shift.to_array(), clip);
             for index in popup.rects.clone() {
                 self.popups[index] = self.popups[index].translate(shift);
+            }
+        }
+        if !scope.ime_asked {
+            let screen = Some(Rect::from_min_size(Vec2::ZERO, window));
+            for (index, shift) in (scope.first_popup..).zip(shifts) {
+                self.move_ime(LAYER_POPUP, Some(index), shift, screen);
             }
         }
         let _ = self.paint_scopes.pop();
@@ -142,6 +158,7 @@ impl Gui {
             kind: ScopeKind::Popup,
         });
         Some(PopupPaintScope {
+            ime_asked: self.ime_asked(),
             first_rect: self.popups.len(),
             first_popup: self.anchored_popups.len(),
             placement,
@@ -157,6 +174,9 @@ impl Gui {
         );
         // A completed outer popup now owns the nested geometry and registration range.
         self.anchored_popups.truncate(scope.first_popup);
+        if !scope.ime_asked && self.ime_asked() {
+            self.give_ime_to_popup(scope.first_popup);
+        }
         self.anchored_popups.push(AnchoredPopup {
             rects: scope.first_rect..self.popups.len(),
             placement: scope.placement,

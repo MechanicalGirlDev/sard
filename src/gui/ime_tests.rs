@@ -2,7 +2,7 @@
 
 use glam::Vec2;
 
-use super::{Gui, Id, Range, Rect, TextResponse, TextStyle};
+use super::{Gui, Id, Range, Rect, ScrollState, TextResponse, TextStyle, Ui};
 use crate::{
     scene::OffscreenTarget,
     window::event::{Event, ImeEvent, Key, Modifiers, MouseButton},
@@ -571,5 +571,108 @@ fn the_window_and_the_gui_together_drop_one_echo() -> anyhow::Result<()> {
     let events = window.take_events(&mut pending);
     let _ = frame(&mut gui, &mut text, &events);
     anyhow::ensure!(text == "aa", "{text:?}");
+    Ok(())
+}
+
+/// Where the field sits in a body that follows its end.
+#[derive(Clone, Copy, Debug)]
+enum Holder {
+    Body,
+    /// An inner scroll area, whose own clip moves with the correction.
+    Inner,
+    /// A popup anchored to a row, which the correction places again.
+    Popup,
+}
+
+/// One frame of a following panel, 100 high: `before` rows, the field, `after` rows.
+fn following(
+    gui: &mut Gui,
+    state: &mut ScrollState,
+    text: &mut String,
+    holder: Holder,
+    (before, after): (usize, usize),
+    events: &[Event],
+) -> (TextResponseSeen, Option<ImeRequest>) {
+    let popup = Id::new("ime-popup");
+    gui.begin_frame(events, 400, 100, 0.016);
+    gui.set_open(popup, true);
+    let mut seen = TextResponseSeen::default();
+    let _ = gui.root().scroll_panel("ime", 0.0, 0.0, state, |_, ui| {
+        ui.set_gap(0.0);
+        for _ in 0..before {
+            let _ = ui.allocate_row(20.0);
+        }
+        let mut field = |ui: &mut Ui<'_>| {
+            seen.changed = ui.text_input_sized(id(), text, SIZE).changed;
+        };
+        match holder {
+            Holder::Body => field(ui),
+            Holder::Inner => ui.scroll_area("inner", Some(30.0), field),
+            Holder::Popup => {
+                let anchor = ui.allocate_row(20.0);
+                ui.popup(popup, anchor, Vec2::new(200.0, 40.0), field);
+            }
+        }
+        for _ in 0..after {
+            let _ = ui.allocate_row(20.0);
+        }
+    });
+    (seen, gui.ime_request())
+}
+
+#[derive(Default)]
+struct TextResponseSeen {
+    changed: bool,
+}
+
+#[test]
+fn a_scroll_correction_moves_the_candidate_area_with_the_field() -> anyhow::Result<()> {
+    for holder in [Holder::Body, Holder::Inner, Holder::Popup] {
+        // Rows added above push the field below the viewport until it is corrected back;
+        // a row added below moves it up while it stays visible.
+        for (before, after) in [((10, 0), (11, 0)), ((10, 0), (10, 1))] {
+            let mut gui = gui()?;
+            let mut state = ScrollState::following_end();
+            let mut text = String::new();
+            gui.set_focus(Some(id()));
+            for _ in 0..2 {
+                let _ = following(&mut gui, &mut state, &mut text, holder, before, &[]);
+            }
+            let compose = [preedit("に")];
+            let (_, start) = following(&mut gui, &mut state, &mut text, holder, before, &compose);
+            let (_, moved) = following(&mut gui, &mut state, &mut text, holder, after, &[]);
+            let (_, settled) = following(&mut gui, &mut state, &mut text, holder, after, &[]);
+            let start = start.ok_or_else(|| anyhow::anyhow!("{holder:?}: not visible"))?;
+            anyhow::ensure!(
+                moved.zip(settled).is_some_and(|(a, b)| {
+                    (a.position.0 - b.position.0).abs() < 0.01
+                        && (a.position.1 - b.position.1).abs() < 0.01
+                }),
+                "{holder:?} {before:?} -> {after:?}: {moved:?}, then {settled:?}"
+            );
+            anyhow::ensure!(moved.map(|r| r.session) == Some(start.session));
+            // The composition was not interrupted.
+            let commit = [commit("に")];
+            let (seen, _) = following(&mut gui, &mut state, &mut text, holder, after, &commit);
+            anyhow::ensure!(seen.changed && text == "に", "{holder:?}: {text:?}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_field_corrected_out_of_view_asks_for_no_ime() -> anyhow::Result<()> {
+    for holder in [Holder::Body, Holder::Inner] {
+        let mut gui = gui()?;
+        let mut state = ScrollState::following_end();
+        let mut text = String::new();
+        gui.set_focus(Some(id()));
+        for _ in 0..2 {
+            let _ = following(&mut gui, &mut state, &mut text, holder, (10, 0), &[]);
+        }
+        anyhow::ensure!(gui.ime_request().is_some(), "{holder:?}");
+        let (_, gone) = following(&mut gui, &mut state, &mut text, holder, (10, 20), &[]);
+        anyhow::ensure!(gone.is_none(), "{holder:?}: {gone:?}");
+    }
     Ok(())
 }

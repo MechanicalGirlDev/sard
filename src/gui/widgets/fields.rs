@@ -189,12 +189,9 @@ impl Ui<'_> {
             self.gui()
                 .paint_rect(Rect::new(cx, y + 1.0, 1.0, line - 2.0), p.text);
         }
-        // A field scrolled out of its panel, or one that just gave up focus, takes no IME.
-        let visible = self
-            .gui()
-            .clip_rect()
-            .contains(Vec2::new(cx, r.rect.center().y));
-        if ime && visible && self.gui().has_focus(id) && enabled {
+        // A field that just gave up focus takes no IME. Whether the caret is on screen
+        // is decided by the GUI once any scroll correction has moved it.
+        if ime && self.gui().has_focus(id) && enabled {
             self.gui().request_ime(id, Rect::new(cx, y, 1.0, line));
         }
         self.gui().pop_clip();
