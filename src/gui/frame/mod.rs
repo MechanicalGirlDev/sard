@@ -57,6 +57,7 @@ pub struct Gui {
     keys_down: HashSet<Key>,
     typed: String,
     text_input: super::text_edit::TextInput,
+    ime: ime::ImeState,
     last_click: Option<(f32, Vec2)>,
     double_click: bool,
 
@@ -135,6 +136,7 @@ impl Gui {
             keys_down: HashSet::new(),
             typed: String::new(),
             text_input: super::text_edit::TextInput::default(),
+            ime: ime::ImeState::default(),
             last_click: None,
             double_click: false,
             layer: LAYER_BASE,
@@ -296,6 +298,7 @@ fn button_index(button: MouseButton) -> usize {
     }
 }
 
+mod ime;
 mod input;
 mod interaction;
 mod paint_scope;

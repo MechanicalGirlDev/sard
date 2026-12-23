@@ -2,7 +2,7 @@
 
 use std::ops::Range;
 
-use crate::window::event::{Event, Key};
+use crate::window::event::{Event, ImeEvent, Key};
 
 #[derive(Clone, Copy)]
 pub(crate) struct TextEdit {
@@ -46,7 +46,14 @@ impl TextInput {
         self.events.extend(
             events
                 .iter()
-                .filter(|event| matches!(event, Event::KeyPress { .. } | Event::Text { .. }))
+                .filter(|event| {
+                    matches!(
+                        event,
+                        Event::KeyPress { .. }
+                            | Event::Text { .. }
+                            | Event::Ime(ImeEvent::Commit(_))
+                    )
+                })
                 .cloned(),
         );
         if let Some(at) = self.events.iter().position(|e| tab_direction(e).is_some()) {
@@ -82,7 +89,13 @@ impl TextInput {
         }
     }
 
-    pub(super) fn edit(&mut self, text: &mut String, state: &mut TextEdit) -> (bool, bool) {
+    /// Apply this frame's events. IME commits go in only with `takes_commit`.
+    pub(super) fn edit(
+        &mut self,
+        text: &mut String,
+        state: &mut TextEdit,
+        takes_commit: bool,
+    ) -> (bool, bool) {
         let mut chars: Vec<char> = text.chars().collect();
         state.cursor = state.cursor.min(chars.len());
         state.anchor = state.anchor.min(chars.len());
@@ -93,6 +106,11 @@ impl TextInput {
             match self.events[index].clone() {
                 Event::Text { text } => {
                     replace(&mut chars, state, &text);
+                }
+                Event::Ime(ImeEvent::Commit(text)) => {
+                    if takes_commit && !text.is_empty() {
+                        replace(&mut chars, state, &text);
+                    }
                 }
                 Event::KeyPress { key, modifiers, .. } => {
                     let selected = state.selection();

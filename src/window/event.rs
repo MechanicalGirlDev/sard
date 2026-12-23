@@ -10,6 +10,26 @@ pub enum MouseButton {
     Middle,
 }
 
+/// Input method composition, as reported by the platform.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ImeEvent {
+    /// The IME may now compose.
+    Enabled,
+    /// The unfinished text, not yet part of any value. Empty ends the composition.
+    /// `cursor` is the IME's cursor or selection as byte offsets into `text`; `None`
+    /// hides the cursor.
+    Preedit {
+        /// The composed text so far.
+        text: String,
+        /// Cursor or selection, in bytes.
+        cursor: Option<(usize, usize)>,
+    },
+    /// Finished text to insert.
+    Commit(String),
+    /// The IME stopped; any unfinished text is gone.
+    Disabled,
+}
+
 /// Keyboard key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Key {
@@ -303,6 +323,11 @@ pub enum Event {
     /// such as Backspace and Enter are filtered out and arrive as `KeyPress`.
     Text { text: String },
 
+    /// Input method composition. Arrives only after a frame asked for the IME with
+    /// [`FrameOutput::ime`](super::FrameOutput::ime). While text is being composed the
+    /// window delivers no `KeyPress` or `Text`: those keys belong to the IME.
+    Ime(ImeEvent),
+
     /// Keyboard focus changed, or the initial focus state after window creation.
     Focused { focused: bool },
 
@@ -325,6 +350,7 @@ impl Event {
             | Self::KeyPress { handled, .. }
             | Self::KeyRelease { handled, .. } => *handled,
             Self::Text { .. }
+            | Self::Ime(_)
             | Self::Focused { .. }
             | Self::Resize { .. }
             | Self::CloseRequested => false,
@@ -341,6 +367,7 @@ impl Event {
             | Self::KeyPress { handled, .. }
             | Self::KeyRelease { handled, .. } => *handled = true,
             Self::Text { .. }
+            | Self::Ime(_)
             | Self::Focused { .. }
             | Self::Resize { .. }
             | Self::CloseRequested => {}

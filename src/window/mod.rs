@@ -4,11 +4,15 @@
 
 pub mod event;
 pub mod frame_io;
+mod ime;
 pub mod settings;
 mod surface_size;
 
-pub use event::{Cursor, Event, Key, Modifiers, MouseButton};
+pub use event::{Cursor, Event, ImeEvent, Key, Modifiers, MouseButton};
 pub use frame_io::{FrameInput, FrameOutput, ResizeEdge, Viewport, WindowCommand};
+pub(crate) use ime::ImeFilter;
+pub use ime::ImeRequest;
+use ime::{ime_commands, window_area, ImeCommand};
 pub use settings::WindowSettings;
 pub use surface_size::fit_surface_size;
 
@@ -55,6 +59,8 @@ impl Window {
             mouse_position: (0.0, 0.0),
             modifiers: Modifiers::default(),
             cursor: Cursor::Default,
+            ime: None,
+            ime_filter: ImeFilter::default(),
         };
 
         event_loop.run_app(&mut app)?;
@@ -108,6 +114,41 @@ struct App<S, F> {
     mouse_position: (f32, f32),
     modifiers: Modifiers,
     cursor: Cursor,
+    /// The IME request in force; `None` while the IME is disallowed.
+    ime: Option<ImeRequest>,
+    ime_filter: ImeFilter,
+}
+
+fn apply_ime(graphics: &Graphics, commands: Vec<ImeCommand>, filter: &mut ImeFilter) {
+    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let window = &graphics.window;
+    for command in commands {
+        match command {
+            ImeCommand::Allow => window.set_ime_allowed(true),
+            ImeCommand::Disallow => {
+                window.set_ime_allowed(false);
+                filter.reset();
+            }
+            ImeCommand::Area(request) => {
+                let x11 = window.window_handle().is_ok_and(|handle| {
+                    matches!(
+                        handle.as_raw(),
+                        RawWindowHandle::Xlib(_) | RawWindowHandle::Xcb(_)
+                    )
+                });
+                let ((x, y), (width, height)) = window_area(
+                    request,
+                    (graphics.config.width, graphics.config.height),
+                    (graphics.window_size.width, graphics.window_size.height),
+                    x11,
+                );
+                window.set_ime_cursor_area(
+                    winit::dpi::PhysicalPosition::new(x, y),
+                    PhysicalSize::new(width, height),
+                );
+            }
+        }
+    }
 }
 
 fn handle_close_request(
@@ -385,6 +426,15 @@ where
                     }
                 }
             }
+            WindowEvent::Ime(ime) => {
+                use winit::event::Ime;
+                self.events.push(Event::Ime(match ime {
+                    Ime::Enabled => ImeEvent::Enabled,
+                    Ime::Preedit(text, cursor) => ImeEvent::Preedit { text, cursor },
+                    Ime::Commit(text) => ImeEvent::Commit(text),
+                    Ime::Disabled => ImeEvent::Disabled,
+                }));
+            }
             WindowEvent::RedrawRequested => {
                 let now = std::time::Instant::now();
                 let elapsed_time = (now - self.start_time).as_secs_f64();
@@ -419,7 +469,8 @@ where
                     height: graphics.config.height,
                 };
 
-                let events = std::mem::take(&mut self.events);
+                let mut events = std::mem::take(&mut self.events);
+                self.ime_filter.frame(&mut events);
 
                 let frame_input = FrameInput {
                     events,
@@ -439,6 +490,10 @@ where
                 let output = (callback)(state, frame_input);
 
                 graphics.ctx.queue.present(surface_texture);
+
+                let commands = ime_commands(self.ime, output.ime);
+                self.ime = output.ime;
+                apply_ime(graphics, commands, &mut self.ime_filter);
 
                 if let Some(cursor) = output.cursor {
                     if cursor != self.cursor {
