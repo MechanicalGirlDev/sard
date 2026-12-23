@@ -45,8 +45,8 @@ impl Gui {
     /// Track composition and drop the input that is not the widgets' to see.
     pub(super) fn begin_ime(&mut self, events: &mut Vec<Event>) {
         let ime = &mut self.ime;
-        ime.filter.frame(events);
         ime.owner = ime.request.take().map(|(id, _)| id);
+        ime.filter.frame(events, ime.owner.is_some());
         if ime
             .composition
             .as_ref()
@@ -83,9 +83,6 @@ impl Gui {
             }
             true
         });
-        if ime.owner.is_none() {
-            ime.filter.reset();
-        }
     }
 
     /// Whether a commit this frame belongs to the field `id`.

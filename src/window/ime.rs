@@ -4,7 +4,9 @@
 //! [`FrameOutput::ime`](super::FrameOutput::ime); composition then arrives as
 //! [`Event::Ime`].
 
-use super::event::{Event, ImeEvent, Key};
+use winit::raw_window_handle::RawWindowHandle;
+
+use super::event::{Event, ImeEvent, Key, Modifiers};
 
 /// A request to let the input method compose into a focused text field.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -28,7 +30,15 @@ impl ImeFilter {
     /// Keep what the application should see of one frame's events: no typing or key
     /// press while composing, no editing key in the frame that ends a composition, and
     /// one copy of text reported both as a commit and as a key's text.
-    pub(crate) fn frame(&mut self, events: &mut Vec<Event>) {
+    ///
+    /// Without `allowed` (no text field asked for the IME) nothing is composing and no
+    /// key is removed, whatever the platform still reports.
+    pub(crate) fn frame(&mut self, events: &mut Vec<Event>, allowed: bool) {
+        strip_control_commits(events);
+        if !allowed {
+            self.composing = false;
+            return;
+        }
         let mut ended = false;
         let mut committed: Option<String> = None;
         let mut typed: Option<String> = None;
@@ -76,6 +86,40 @@ impl ImeFilter {
     }
 }
 
+/// Keep control characters out of commits. An input method that dies while composing
+/// makes XIM hand the next key back as a commit: Escape is delivered as the key it was,
+/// and anything else is dropped, so that no submit or delete is ever made up.
+fn strip_control_commits(events: &mut Vec<Event>) {
+    let dirty = |event: &Event| matches!(event, Event::Ime(ImeEvent::Commit(text)) if text.chars().any(char::is_control));
+    if !events.iter().any(dirty) {
+        return;
+    }
+    *events = core::mem::take(events)
+        .into_iter()
+        .flat_map(|event| match event {
+            Event::Ime(ImeEvent::Commit(text)) if text == "\u{1b}" => [
+                Some(Event::Ime(ImeEvent::Disabled)),
+                Some(Event::KeyPress {
+                    key: Key::Escape,
+                    modifiers: Modifiers::default(),
+                    handled: false,
+                }),
+            ],
+            Event::Ime(ImeEvent::Commit(text)) if text.chars().any(char::is_control) => {
+                let text: String = text.chars().filter(|c| !c.is_control()).collect();
+                let kept = if text.is_empty() {
+                    ImeEvent::Preedit { text, cursor: None }
+                } else {
+                    ImeEvent::Commit(text)
+                };
+                [Some(Event::Ime(kept)), None]
+            }
+            other => [Some(other), None],
+        })
+        .flatten()
+        .collect();
+}
+
 /// Whether `key` submits, cancels, deletes or moves.
 fn edits(key: Key) -> bool {
     matches!(
@@ -94,6 +138,53 @@ fn edits(key: Key) -> bool {
             | Key::PageUp
             | Key::PageDown
     )
+}
+
+/// The window loop's side of the IME: the request in force and the input filter.
+#[derive(Default)]
+pub(crate) struct WindowIme {
+    request: Option<ImeRequest>,
+    filter: ImeFilter,
+}
+
+impl WindowIme {
+    /// Take the pending events as the frame callback should see them.
+    pub(crate) fn take_events(&mut self, pending: &mut Vec<Event>) -> Vec<Event> {
+        let mut events = core::mem::take(pending);
+        self.filter.frame(&mut events, self.request.is_some());
+        events
+    }
+
+    /// Put the frame's request in force and return what to tell the OS window.
+    pub(crate) fn update(&mut self, next: Option<ImeRequest>) -> Vec<ImeCommand> {
+        let commands = ime_commands(self.request, next);
+        self.request = next;
+        // Either way the OS window starts from no composition.
+        if commands
+            .iter()
+            .any(|c| matches!(c, ImeCommand::Allow | ImeCommand::Disallow))
+        {
+            self.filter.reset();
+        }
+        commands
+    }
+}
+
+/// The platform's IME event as sard's.
+pub(crate) fn platform_event(ime: winit::event::Ime) -> Event {
+    use winit::event::Ime;
+    Event::Ime(match ime {
+        Ime::Enabled => ImeEvent::Enabled,
+        Ime::Preedit(text, cursor) => ImeEvent::Preedit { text, cursor },
+        Ime::Commit(text) => ImeEvent::Commit(text),
+        Ime::Disabled => ImeEvent::Disabled,
+    })
+}
+
+/// Whether the platform places the candidate window at a single spot, as XIM does,
+/// instead of keeping clear of an area.
+pub(crate) fn takes_single_spot(handle: RawWindowHandle) -> bool {
+    matches!(handle, RawWindowHandle::Xlib(_) | RawWindowHandle::Xcb(_))
 }
 
 /// A change to make to the OS window.
@@ -177,7 +268,11 @@ mod tests {
 
     /// Short names of what survives.
     fn run(filter: &mut ImeFilter, mut events: Vec<Event>) -> Vec<String> {
-        filter.frame(&mut events);
+        filter.frame(&mut events, true);
+        names(&events)
+    }
+
+    fn names(events: &[Event]) -> Vec<String> {
         events
             .iter()
             .map(|event| match event {
@@ -190,7 +285,7 @@ mod tests {
             .collect()
     }
 
-    const EDITING: [Key; 10] = [
+    const EDITING: [Key; 13] = [
         Key::Enter,
         Key::Escape,
         Key::Backspace,
@@ -201,6 +296,9 @@ mod tests {
         Key::Up,
         Key::Down,
         Key::Home,
+        Key::End,
+        Key::PageUp,
+        Key::PageDown,
     ];
 
     #[test]
@@ -302,5 +400,181 @@ mod tests {
             drop(run(&mut filter, vec![end]));
             assert_eq!(run(&mut filter, vec![key(Key::Enter)]), ["Enter"]);
         }
+    }
+
+    fn request(session: u64) -> ImeRequest {
+        ImeRequest {
+            position: (0.0, 0.0),
+            size: (1.0, 16.0),
+            session,
+        }
+    }
+
+    fn take(window: &mut WindowIme, mut events: Vec<Event>) -> Vec<String> {
+        names(&window.take_events(&mut events))
+    }
+
+    #[test]
+    fn a_composition_reported_while_disallowed_swallows_nothing() {
+        let after = || vec![key(Key::Escape), key(Key::Enter), key(Key::S)];
+        // Never allowed.
+        let mut window = WindowIme::default();
+        drop(take(&mut window, vec![preedit("に")]));
+        assert_eq!(take(&mut window, after()), ["Escape", "Enter", "S"]);
+        // A late event after disallowing, even in the same frame as the keys.
+        drop(window.update(Some(request(1))));
+        drop(window.update(None));
+        let mut events = vec![preedit("に")];
+        events.extend(after());
+        assert_eq!(
+            take(&mut window, events),
+            ["preedit:に", "Escape", "Enter", "S"]
+        );
+        // Nor does it survive into the next allowance.
+        drop(window.update(Some(request(2))));
+        assert_eq!(take(&mut window, after()), ["Escape", "Enter", "S"]);
+    }
+
+    #[test]
+    fn the_window_filters_while_allowed_and_restarts_clean() {
+        use ImeCommand::{Allow, Area, Disallow};
+        let mut window = WindowIme::default();
+        assert_eq!(window.update(Some(request(1))), [Allow, Area(request(1))]);
+        assert_eq!(window.update(Some(request(1))), [], "not remembered");
+        let mut pending = vec![preedit("に"), key(Key::Enter)];
+        assert_eq!(names(&window.take_events(&mut pending)), ["preedit:に"]);
+        assert_eq!(pending.len(), 0, "events must be taken once");
+        assert_eq!(take(&mut window, vec![key(Key::Enter)]).len(), 0);
+        // Restarting for another field drops the composition.
+        assert_eq!(
+            window.update(Some(request(2))),
+            [Disallow, Allow, Area(request(2))]
+        );
+        assert_eq!(take(&mut window, vec![key(Key::Enter)]), ["Enter"]);
+    }
+
+    /// Random requests and events: a frame without a request loses no key press.
+    #[test]
+    fn without_a_request_every_key_press_arrives() {
+        let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut below = move |n: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % n
+        };
+        let mut window = WindowIme::default();
+        let mut requested = false;
+        for step in 0..20_000 {
+            if below(4) == 0 {
+                let next = (below(2) == 0).then(|| request(below(3)));
+                requested = next.is_some();
+                drop(window.update(next));
+                continue;
+            }
+            let mut events = Vec::new();
+            let mut pressed = Vec::new();
+            for _ in 0..below(6) {
+                events.push(match below(9) {
+                    0 => preedit("に"),
+                    1 => preedit(""),
+                    2 => commit("日"),
+                    3 => commit("\u{1b}"),
+                    4 => text("日"),
+                    5 => Event::Ime(ImeEvent::Enabled),
+                    6 => Event::Ime(ImeEvent::Disabled),
+                    7 => Event::Focused {
+                        focused: below(2) == 0,
+                    },
+                    _ => {
+                        let at = usize::try_from(below(13)).unwrap_or(0);
+                        let sent = if below(4) == 0 { Key::S } else { EDITING[at] };
+                        pressed.push(format!("{sent:?}"));
+                        key(sent)
+                    }
+                });
+            }
+            let kept = take(&mut window, events);
+            if !requested {
+                let mut kept = kept.iter();
+                for name in &pressed {
+                    assert!(kept.any(|k| k == name), "step {step}: lost {name}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn every_editing_key_stays_with_the_ime_in_the_frame_that_ends_a_composition() {
+        for editing in EDITING {
+            let mut filter = ImeFilter::default();
+            drop(run(&mut filter, vec![preedit("に")]));
+            let kept = run(&mut filter, vec![commit("に"), key(editing), key(Key::A)]);
+            assert_eq!(kept, ["commit:に", "A"], "{editing:?}");
+        }
+    }
+
+    #[test]
+    fn control_characters_are_never_committed() {
+        // An input method that dies mid-composition: XIM hands Escape back as text.
+        for allowed in [true, false] {
+            let mut filter = ImeFilter::default();
+            let mut events = vec![preedit("に")];
+            filter.frame(&mut events, allowed);
+            let mut events = vec![commit("\u{1b}")];
+            filter.frame(&mut events, allowed);
+            assert_eq!(names(&events), ["Ime(Disabled)", "Escape"], "{allowed}");
+        }
+        // Other control characters are dropped, never turned into keys.
+        let mut filter = ImeFilter::default();
+        for control in ["\r", "\t", "\u{8}", "\u{7f}"] {
+            drop(run(&mut filter, vec![preedit("に")]));
+            assert_eq!(run(&mut filter, vec![commit(control)]), ["preedit:"]);
+            assert_eq!(run(&mut filter, vec![key(Key::Enter)]), ["Enter"]);
+        }
+        assert_eq!(run(&mut filter, vec![commit("a\u{1b}b")]), ["commit:ab"]);
+        // An empty commit is left alone.
+        assert_eq!(run(&mut filter, vec![commit("")]), ["commit:"]);
+    }
+
+    #[test]
+    fn platform_events_keep_their_meaning() {
+        use winit::event::Ime;
+        let all = [
+            Ime::Enabled,
+            Ime::Preedit("に".into(), Some((0, 3))),
+            Ime::Commit("日".into()),
+            Ime::Disabled,
+        ];
+        let got: Vec<String> = all
+            .into_iter()
+            .map(|ime| format!("{:?}", platform_event(ime)))
+            .collect();
+        let want = [
+            ImeEvent::Enabled,
+            ImeEvent::Preedit {
+                text: "に".into(),
+                cursor: Some((0, 3)),
+            },
+            ImeEvent::Commit("日".into()),
+            ImeEvent::Disabled,
+        ]
+        .map(|ime| format!("{:?}", Event::Ime(ime)));
+        assert_eq!(got, want);
+    }
+
+    #[test]
+    fn only_x11_takes_a_single_spot() {
+        use winit::raw_window_handle::{
+            WaylandWindowHandle, Win32WindowHandle, XcbWindowHandle, XlibWindowHandle,
+        };
+        let one = core::num::NonZeroU32::MIN;
+        let xlib = RawWindowHandle::Xlib(XlibWindowHandle::new(1));
+        let xcb = RawWindowHandle::Xcb(XcbWindowHandle::new(one));
+        assert!(takes_single_spot(xlib) && takes_single_spot(xcb));
+        let wayland =
+            RawWindowHandle::Wayland(WaylandWindowHandle::new(core::ptr::NonNull::dangling()));
+        let win32 = RawWindowHandle::Win32(Win32WindowHandle::new(core::num::NonZeroIsize::MIN));
+        assert!(!takes_single_spot(wayland) && !takes_single_spot(win32));
     }
 }
