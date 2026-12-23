@@ -39,6 +39,8 @@ mod widgets;
 mod tests;
 
 #[cfg(all(test, feature = "window"))]
+mod controls_tests;
+#[cfg(all(test, feature = "window"))]
 mod editing_tests;
 #[cfg(all(test, feature = "window"))]
 mod interaction_tests;
