@@ -110,6 +110,8 @@ pub struct TextResponse {
     pub submitted: bool,
     /// Why a number field's draft could not be committed this frame.
     pub rejected: Option<NumberReject>,
+    /// `submitted` or `rejected` came from losing focus, not from Enter or Tab.
+    pub blurred: bool,
 }
 
 /// Which gestures, besides Enter, commit a number field's typed draft.

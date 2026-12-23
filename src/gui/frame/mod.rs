@@ -28,6 +28,9 @@ pub const LAYER_BASE: usize = 0;
 /// Popup / tooltip / modal layer.
 pub const LAYER_POPUP: usize = 1;
 
+/// Seconds a number field may be disabled or not drawn before its typed draft is dropped.
+const DRAFT_GRACE: f32 = 1.0;
+
 /// Seconds within which two clicks count as a double click.
 const DOUBLE_CLICK: f32 = 0.35;
 
@@ -67,6 +70,10 @@ pub struct Gui {
     active_layer: usize,
     focus: Option<Id>,
     focus_next: Option<Id>,
+    /// Frames begun, to tell a field drawn last frame from one that was away.
+    frame: u64,
+    /// `(frame, time)` at which each number field was last drawn enabled.
+    fields_enabled: HashMap<Id, (u64, f32)>,
     /// Input fields built this frame / last frame, in build order.
     tab_stops: Vec<Id>,
     tab_stops_prev: Vec<Id>,
@@ -138,6 +145,8 @@ impl Gui {
             active_layer: LAYER_BASE,
             focus: None,
             focus_next: None,
+            frame: 0,
+            fields_enabled: HashMap::new(),
             tab_stops: Vec::new(),
             tab_stops_prev: Vec::new(),
             tab_pending: None,

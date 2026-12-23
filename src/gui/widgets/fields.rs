@@ -128,6 +128,7 @@ impl Ui<'_> {
             changed,
             submitted,
             rejected: None,
+            blurred: false,
         }
     }
 }

@@ -106,8 +106,22 @@ impl Ui<'_> {
         let state_id = id.with("state");
         let before = *value;
         let size = self.resolve_size(Vec2::new(80.0, style.control_height));
-        if self.enabled() && self.gui().tab_arrived(edit_id) && self.gui().string(edit_id).is_none()
-        {
+        // A host may disable its fields for a moment while it applies an edit. A field
+        // that just took input stays in the Tab order and keeps its draft meanwhile.
+        // Judged before this frame counts: a field that was away must not revive.
+        let was_recent = self.gui().field_recently_enabled(edit_id);
+        if !was_recent && self.gui().string(edit_id).is_some() {
+            // Disabled or gone too long: what was typed must never be applied later.
+            self.gui().set_string(edit_id, None);
+            if self.gui().has_focus(edit_id) {
+                self.gui().set_focus(None);
+            }
+        }
+        let recent = self.enabled() || was_recent;
+        if self.enabled() {
+            self.gui().field_enabled(edit_id);
+        }
+        if recent && self.gui().tab_arrived(edit_id) && self.gui().string(edit_id).is_none() {
             self.begin_number_edit(edit_id, state_id, *value, decimals);
         }
         if let Some(mut buf) = self.gui().string(edit_id).cloned() {
@@ -115,7 +129,7 @@ impl Ui<'_> {
             let focused = self.gui().has_focus(edit_id);
             let state = self.gui().scalar(state_id);
             // Typing the shown text again changes nothing on screen but is still an entry.
-            let retyped = focused && self.gui().typed().chars().any(|c| !c.is_control());
+            let retyped = focused && self.gui().entering_text();
             let edited = t.changed || retyped || state >= EDITED;
             let mut held = state >= HELD;
             let parsed = match buf.trim().parse::<f32>() {
@@ -127,8 +141,18 @@ impl Ui<'_> {
             let mut close = None;
             let mut submitted = false;
             let mut rejected = None;
-            if !self.enabled() || self.gui().key_pressed(Key::Escape) {
+            let mut blurred = false;
+            let paused = !self.enabled();
+            if paused {
+                self.gui().tab_stop(edit_id, t.response.rect);
+            }
+            if self.gui().key_pressed(Key::Escape) {
                 close = Some(false);
+            } else if paused {
+                // `text_field` took nothing in; the typing waits until it can.
+                if self.gui().has_focus(edit_id) {
+                    self.gui().defer_input();
+                }
             } else if t.submitted {
                 match parsed {
                     Ok(_) => {
@@ -155,6 +179,7 @@ impl Ui<'_> {
                 } else if !held && commit.on_blur {
                     submitted = parsed.is_ok();
                     rejected = parsed.err();
+                    blurred = true;
                     close = Some(submitted);
                 } else {
                     held = true;
@@ -166,7 +191,7 @@ impl Ui<'_> {
                 }
                 self.gui().set_string(edit_id, None);
                 // Tab still needs to know where it starts from.
-                if focused && !self.gui().tab_leaving(edit_id) {
+                if self.gui().has_focus(edit_id) && !self.gui().tab_leaving(edit_id) {
                     self.gui().set_focus(None);
                 }
             } else {
@@ -180,13 +205,7 @@ impl Ui<'_> {
                 };
                 self.gui().set_scalar(state_id, state);
                 if held && !focused {
-                    // Not applied: say so.
-                    self.gui().paint_rounded_rect_outline(
-                        t.response.rect,
-                        style.radius.field,
-                        1.0,
-                        style.palette.danger,
-                    );
+                    self.mark_unapplied(&t.response);
                 }
             }
             return TextResponse {
@@ -194,6 +213,7 @@ impl Ui<'_> {
                 changed: value.to_bits() != before.to_bits(),
                 submitted,
                 rejected,
+                blurred,
             };
         }
         let text = format!("{value:.decimals$}");
@@ -202,7 +222,7 @@ impl Ui<'_> {
             .measure_styled(&text, style.font_size, TextStyle::MONO);
         let r = self.allocate_response(size, Sense::DRAG, id);
         let enabled = self.enabled();
-        if enabled {
+        if recent {
             self.gui().tab_stop(edit_id, r.rect);
         }
         if r.pressed {
@@ -244,7 +264,24 @@ impl Ui<'_> {
             changed: value.to_bits() != before.to_bits(),
             submitted: false,
             rejected: None,
+            blurred: false,
         }
+    }
+
+    /// A held draft is not the value: a heavier outline and a `!`, so that it does not
+    /// rest on colour alone.
+    fn mark_unapplied(&mut self, field: &Response) {
+        let style = self.style().clone();
+        let danger = style.palette.danger;
+        let rect = field.rect;
+        let gui = self.gui();
+        gui.paint_rounded_rect_outline(rect, style.radius.field, 2.0, danger);
+        let size = gui.measure_styled("!", style.font_size, TextStyle::SEMIBOLD);
+        let at = Vec2::new(rect.max.x - size.x - 5.0, rect.center().y - size.y * 0.5);
+        gui.push_clip(rect);
+        gui.paint_text_styled("!", at, style.font_size, danger, TextStyle::SEMIBOLD);
+        gui.pop_clip();
+        gui.tooltip(field.id, "Not applied: Enter applies, Escape discards");
     }
 
     /// Start typing into a number field, with the whole value selected.

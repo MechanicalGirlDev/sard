@@ -55,6 +55,8 @@ struct Fields {
     values: [f32; 3],
     commit: NumberCommit,
     disable_middle: bool,
+    disabled: bool,
+    hidden: bool,
 }
 
 impl Fields {
@@ -64,6 +66,8 @@ impl Fields {
             values: [0.0, 1.0, 2.0],
             commit: NumberCommit::default(),
             disable_middle: false,
+            disabled: false,
+            hidden: false,
         };
         this.frame(&[]);
         Ok(this)
@@ -74,7 +78,10 @@ impl Fields {
         let mut ui = self.gui.root();
         let mut out = Vec::new();
         for (i, value) in self.values.iter_mut().enumerate() {
-            ui.set_enabled(!(self.disable_middle && i == 1));
+            if self.hidden {
+                break;
+            }
+            ui.set_enabled(!(self.disabled || self.disable_middle && i == 1));
             out.push(ui.drag_value_edit_with(value, 0.1, Range::new(-10.0, 10.0), 3, self.commit));
         }
         out
@@ -160,7 +167,10 @@ fn tab_and_shift_tab_walk_enabled_fields() -> anyhow::Result<()> {
     let mut f = Fields::new()?;
     f.disable_middle = true;
     f.commit.on_tab = true;
-    f.frame(&[]);
+    // Disabled for good, not only while an edit is applied.
+    for _ in 0..80 {
+        f.frame(&[]);
+    }
     // From nowhere to the first, over the disabled one to the third, and back.
     for (value, shift) in [("3", false), ("5", false), ("4", true)] {
         f.send(&[key(Key::Tab, shift)]);
@@ -247,6 +257,78 @@ fn a_blur_commit_can_be_turned_off() -> anyhow::Result<()> {
     f.send(&[typed("5")]);
     f.click_outside();
     anyhow::ensure!(f.values[0] == 0.0, "a click committed {}", f.values[0]);
+    Ok(())
+}
+
+/// A host applying an edit disables everything for a few frames.
+fn paused(f: &mut Fields, events: &[Event]) {
+    f.disabled = true;
+    f.frame(events);
+    f.frame(&[]);
+}
+
+#[test]
+fn a_short_disabled_spell_keeps_what_is_typed() -> anyhow::Result<()> {
+    let mut f = Fields::new()?;
+    f.commit = NumberCommit {
+        on_tab: true,
+        on_blur: false,
+    };
+    f.double_click(0);
+    f.send(&[typed("5")]);
+    f.frame(&[key(Key::Tab, false)]);
+    // Disabled from the frame Tab arrives at the next field, while the user goes on.
+    paused(&mut f, &[typed("6")]);
+    f.disabled = false;
+    f.send(&[]);
+    f.send(&[key(Key::Tab, false)]);
+    anyhow::ensure!(f.values == [5.0, 6.0, 2.0], "{:?}", f.values);
+    // The order of Tab also survives the spell.
+    paused(&mut f, &[typed("7")]);
+    f.disabled = false;
+    f.send(&[]);
+    f.send(&[key(Key::Enter, false)]);
+    anyhow::ensure!(f.values == [5.0, 6.0, 7.0], "{:?}", f.values);
+    Ok(())
+}
+
+#[test]
+fn enter_during_a_short_disabled_spell_applies_afterwards() -> anyhow::Result<()> {
+    let mut f = Fields::new()?;
+    f.double_click(0);
+    f.send(&[typed("5")]);
+    paused(&mut f, &[key(Key::Enter, false)]);
+    anyhow::ensure!(f.values[0] == 0.0, "applied while disabled");
+    f.disabled = false;
+    f.send(&[]);
+    anyhow::ensure!(f.values[0] == 5.0, "{:?}", f.values);
+    Ok(())
+}
+
+#[test]
+fn a_draft_does_not_outlive_a_long_disabled_or_hidden_spell() -> anyhow::Result<()> {
+    for hidden in [false, true] {
+        let mut f = Fields::new()?;
+        f.double_click(0);
+        f.send(&[typed("5")]);
+        if !hidden {
+            f.send(&[key(Key::Tab, false)]);
+        }
+        f.disabled = !hidden;
+        f.hidden = hidden;
+        for _ in 0..80 {
+            f.frame(&[]);
+        }
+        f.disabled = false;
+        f.hidden = false;
+        f.frame(&[]);
+        // Nothing is left to apply: Enter on the field, then a click elsewhere.
+        let at = f.center(0);
+        f.send(&[press(at), release(at)]);
+        f.send(&[key(Key::Enter, false)]);
+        f.click_outside();
+        anyhow::ensure!(f.values[0] == 0.0, "hidden {hidden}: {:?}", f.values);
+    }
     Ok(())
 }
 

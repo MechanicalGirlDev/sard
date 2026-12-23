@@ -1,6 +1,6 @@
 use super::{
     button_index, Cursor, Event, Gui, Id, Key, ModalDismissal, MouseButton, Rect, Vec2,
-    DOUBLE_CLICK, LAYER_BASE, LAYER_POPUP,
+    DOUBLE_CLICK, DRAFT_GRACE, LAYER_BASE, LAYER_POPUP,
 };
 
 impl Gui {
@@ -12,6 +12,7 @@ impl Gui {
         self.size = Vec2::new(width.max(1) as f32, height.max(1) as f32);
         self.dt = dt;
         self.time += dt;
+        self.frame += 1;
         self.pressed = [false; 3];
         self.released = [false; 3];
         self.press_claimed = [false; 3];
@@ -178,6 +179,36 @@ impl Gui {
             }
         }
         self.tab_pending = self.text_input.tab();
+    }
+
+    /// Note that the number field `id` is drawn and takes input this frame.
+    pub(crate) fn field_enabled(&mut self, id: Id) {
+        let _ = self.fields_enabled.insert(id, (self.frame, self.time));
+    }
+
+    /// Whether `id` took input last frame or within [`DRAFT_GRACE`]: what a host that
+    /// disables its fields while applying an edit looks like.
+    pub(crate) fn field_recently_enabled(&self, id: Id) -> bool {
+        self.fields_enabled.get(&id).is_some_and(|&(frame, time)| {
+            self.frame - frame <= 1 || self.time - time <= DRAFT_GRACE
+        })
+    }
+
+    /// Hand this frame's typing to the next one, for a field that cannot take it yet.
+    pub(crate) fn defer_input(&mut self) {
+        self.tab_pending = None;
+        self.text_input.defer();
+    }
+
+    /// Whether characters are being entered this frame, deferred ones included.
+    pub(crate) fn entering_text(&self) -> bool {
+        self.text_input.has_text()
+    }
+
+    /// Whether Tab gave the field `id` the focus this frame (`id` as the field itself
+    /// reports it: the edit id of a number field).
+    pub fn number_field_opened_by_tab(&self, id: Id) -> bool {
+        self.tab_arrived(id.with("edit"))
     }
 
     /// Offer an input field to Tab navigation. Hidden fields and fields behind a popup

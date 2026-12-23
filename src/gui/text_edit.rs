@@ -35,6 +35,13 @@ pub(super) struct TextInput {
 impl TextInput {
     pub(super) fn update(&mut self, events: &[Event]) {
         self.events.clear();
+        // Typing that waited for a field does not follow a click to another one.
+        if events
+            .iter()
+            .any(|event| matches!(event, Event::MousePress { .. }))
+        {
+            self.deferred.clear();
+        }
         self.events.append(&mut self.deferred);
         self.events.extend(
             events
@@ -45,6 +52,19 @@ impl TextInput {
         if let Some(at) = self.events.iter().position(|e| tab_direction(e).is_some()) {
             self.deferred = self.events.split_off(at + 1);
         }
+    }
+
+    /// Move this frame's events ahead of those already waiting for the next one.
+    pub(super) fn defer(&mut self) {
+        let waiting = core::mem::take(&mut self.deferred);
+        self.deferred.append(&mut self.events);
+        self.deferred.extend(waiting);
+    }
+
+    pub(super) fn has_text(&self) -> bool {
+        self.events.iter().any(
+            |event| matches!(event, Event::Text { text } if text.chars().any(|c| !c.is_control())),
+        )
     }
 
     /// This frame's Tab (`false`) or Shift+Tab (`true`).
