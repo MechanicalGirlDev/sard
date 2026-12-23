@@ -16,6 +16,15 @@ fn gui() -> anyhow::Result<Gui> {
     Ok(Gui::new(&ctx, wgpu::TextureFormat::Rgba8Unorm))
 }
 
+fn moved(at: Vec2) -> Event {
+    Event::MouseMotion {
+        delta: (0.0, 0.0),
+        position: (at.x, at.y),
+        modifiers: Modifiers::default(),
+        handled: false,
+    }
+}
+
 fn press(at: Vec2) -> Event {
     Event::MousePress {
         button: MouseButton::Left,
@@ -350,6 +359,44 @@ fn only_an_enter_only_draft_survives_being_hidden() -> anyhow::Result<()> {
         let expected = if on_blur { 0.0 } else { 5.0 };
         anyhow::ensure!(f.values[0] == expected, "on_blur {on_blur}: {:?}", f.values);
     }
+    Ok(())
+}
+
+#[test]
+fn an_enter_only_field_drafts_a_drag_until_enter() -> anyhow::Result<()> {
+    let mut f = Fields::new()?;
+    f.commit = NumberCommit {
+        on_tab: false,
+        on_blur: false,
+    };
+    let from = f.center(0);
+    let to = Vec2::new(from.x + 30.0, from.y);
+    f.send(&[press(from)]);
+    f.send(&[moved(to)]);
+    anyhow::ensure!(f.values[0] == 0.0, "sent while dragging: {:?}", f.values);
+    f.send(&[release(to)]);
+    anyhow::ensure!(f.values[0] == 0.0, "sent on release: {:?}", f.values);
+    f.send(&[key(Key::Enter, false)]);
+    anyhow::ensure!(f.values[0] != 0.0, "Enter did not apply the dragged value");
+
+    // A drag left alone is never applied by a click elsewhere.
+    let before = f.values[1];
+    let from = f.center(1);
+    let to = Vec2::new(from.x + 30.0, from.y);
+    f.send(&[press(from)]);
+    f.send(&[moved(to)]);
+    f.send(&[release(to)]);
+    f.click_outside();
+    anyhow::ensure!(f.values[1] == before, "{:?}", f.values);
+    f.send(&[key(Key::Escape, false)]);
+    let at = f.center(1);
+    f.send(&[press(at), release(at)]);
+    f.send(&[key(Key::Enter, false)]);
+    anyhow::ensure!(
+        f.values[1] == before,
+        "Escape kept the draft: {:?}",
+        f.values
+    );
     Ok(())
 }
 

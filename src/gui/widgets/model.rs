@@ -118,6 +118,9 @@ pub struct TextResponse {
 ///
 /// A draft that a gesture leaves without committing is kept in the field, outlined in
 /// the danger colour; then only Enter commits it and only Escape discards it.
+///
+/// With both off only Enter commits: dragging the field then fills the draft too,
+/// and leaves the value alone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NumberCommit {
     /// Tab / Shift+Tab commit before moving on.

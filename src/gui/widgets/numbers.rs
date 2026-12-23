@@ -208,7 +208,7 @@ impl Ui<'_> {
                     0.0
                 };
                 self.gui().set_scalar(state_id, state);
-                if held && !focused {
+                if held {
                     self.mark_unapplied(&t.response);
                 }
             }
@@ -220,10 +220,6 @@ impl Ui<'_> {
                 blurred,
             };
         }
-        let text = format!("{value:.decimals$}");
-        let measured = self
-            .gui()
-            .measure_styled(&text, style.font_size, TextStyle::MONO);
         let r = self.allocate_response(size, Sense::DRAG, id);
         let enabled = self.enabled();
         if recent {
@@ -232,12 +228,31 @@ impl Ui<'_> {
         if r.pressed {
             self.gui().set_scalar(id.with("start_value"), *value);
         }
+        // With only Enter committing, a drag fills the draft instead of the value.
+        let enter_only = !commit.on_tab && !commit.on_blur;
+        let mut preview = None;
         if enabled && (r.dragged || r.drag_released) {
             if let Some(origin) = self.gui().mouse_press_origin(crate::MouseButton::Left) {
                 let start = self.gui().scalar(id.with("start_value"));
-                *value = range.clamp(start + (self.gui().mouse().x - origin.x) * speed);
+                let dragged = range.clamp(start + (self.gui().mouse().x - origin.x) * speed);
+                if enter_only {
+                    preview = Some(dragged);
+                } else {
+                    *value = dragged;
+                }
             }
         }
+        let text = format!("{:.decimals$}", preview.unwrap_or(*value));
+        if r.drag_released && text != format!("{value:.decimals$}") {
+            if let Some(dragged) = preview {
+                self.begin_number_edit(edit_id, state_id, dragged, decimals);
+                self.gui().set_scalar(state_id, HELD);
+                self.gui().request_focus(edit_id);
+            }
+        }
+        let measured = self
+            .gui()
+            .measure_styled(&text, style.font_size, TextStyle::MONO);
         if enabled && r.double_clicked {
             self.begin_number_edit(edit_id, state_id, *value, decimals);
             self.gui().request_focus(edit_id);
@@ -274,7 +289,7 @@ impl Ui<'_> {
 
     /// A held draft is not the value: a heavier outline and a `!`, so that it does not
     /// rest on colour alone.
-    fn mark_unapplied(&mut self, field: &Response) {
+    pub fn mark_unapplied(&mut self, field: &Response) {
         let style = self.style().clone();
         let danger = style.palette.danger;
         let rect = field.rect;
