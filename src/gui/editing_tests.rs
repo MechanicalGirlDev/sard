@@ -139,7 +139,7 @@ fn numeric_text_commits_clamped_value_or_cancels_on_escape() -> anyhow::Result<(
             );
             let _ = number(&mut gui.root(), &mut value);
         }
-        gui.begin_frame(&[Event::Text { text: "2".into() }], 200, 100, 0.016);
+        gui.begin_frame(&[Event::Text { text: "12".into() }], 200, 100, 0.016);
         let editing = number(&mut gui.root(), &mut value);
         anyhow::ensure!(!editing.changed);
         gui.begin_frame(

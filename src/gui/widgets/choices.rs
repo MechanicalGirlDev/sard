@@ -84,18 +84,7 @@ impl Ui<'_> {
             self.gui()
                 .measure_styled(hint, style.font_size_small, TextStyle::MONO)
         };
-        let natural = Vec2::new(
-            8.0 + 9.0
-                + 7.0
-                + m.x
-                + if hint.is_empty() {
-                    0.0
-                } else {
-                    18.0 + hint_m.x
-                }
-                + 8.0,
-            style.row_height,
-        );
+        let natural = Vec2::new(self.menu_row_width(text, hint), style.row_height);
         let size = self.resolve_size(natural);
         let id = self.next_widget_id(("item", text));
         let r = self.allocate_response(size, Sense::CLICK, id);
@@ -115,8 +104,27 @@ impl Ui<'_> {
                 p.accent,
             );
         }
+        // A row narrower than its content (a small window) elides the label so that it
+        // never runs under the shortcut.
+        let trailing = if hint.is_empty() {
+            8.0
+        } else {
+            18.0 + hint_m.x + 8.0
+        };
+        let room = (r.rect.width() - (8.0 + 9.0 + 7.0) - trailing).max(0.0);
+        let mut shown = text.to_owned();
+        if m.x > room + 0.5 {
+            while shown.pop().is_some() {
+                let candidate = format!("{shown}…");
+                if self.gui().measure(&candidate, style.font_size).x <= room {
+                    break;
+                }
+            }
+            shown.push('…');
+        }
+        self.gui().push_clip(r.rect);
         self.gui().paint_text(
-            text,
+            &shown,
             Vec2::new(
                 r.rect.min.x + 8.0 + 9.0 + 7.0,
                 r.rect.center().y - m.y * 0.5,
@@ -136,7 +144,23 @@ impl Ui<'_> {
                 TextStyle::MONO,
             );
         }
+        self.gui().pop_clip();
         r
+    }
+
+    /// The width a [`Self::menu_row`] needs to show its label and hint in full.
+    pub(crate) fn menu_row_width(&mut self, text: &str, hint: &str) -> f32 {
+        let style = self.style().clone();
+        let label = self.gui().measure(text, style.font_size).x;
+        let hint = if hint.is_empty() {
+            0.0
+        } else {
+            18.0 + self
+                .gui()
+                .measure_styled(hint, style.font_size_small, TextStyle::MONO)
+                .x
+        };
+        (8.0 + 9.0 + 7.0 + label + hint + 8.0).ceil()
     }
 
     /// Draw `add` in a popup below `anchor` while `id` is open. The popup lives on the

@@ -9,6 +9,8 @@ pub struct WindowSettings {
     pub title: String,
     /// Initial window size (width, height) in logical pixels.
     pub size: (u32, u32),
+    /// Smallest size the user can resize to, in logical pixels.
+    pub min_size: Option<(u32, u32)>,
     /// Whether the window is resizable.
     pub resizable: bool,
     /// Whether to enable vsync.
@@ -30,6 +32,7 @@ impl Default for WindowSettings {
         Self {
             title: "sard".to_owned(),
             size: (1280, 720),
+            min_size: None,
             resizable: true,
             vsync: true,
             maximized: false,
@@ -55,6 +58,12 @@ impl WindowSettings {
     /// Set the initial window size.
     pub fn size(mut self, width: u32, height: u32) -> Self {
         self.size = (width, height);
+        self
+    }
+
+    /// Set the smallest size the user can resize to.
+    pub fn min_size(mut self, width: u32, height: u32) -> Self {
+        self.min_size = Some((width, height));
         self
     }
 

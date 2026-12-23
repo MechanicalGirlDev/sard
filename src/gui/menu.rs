@@ -19,6 +19,8 @@ pub struct Menu<'a, 'g> {
     ui: &'a mut Ui<'g>,
     id: Id,
     width: f32,
+    /// Widest content built so far; sizes the popup on the next frame.
+    natural: f32,
 }
 
 impl Menu<'_, '_> {
@@ -41,6 +43,7 @@ impl Menu<'_, '_> {
 
     /// A menu item with a right-aligned hint (a shortcut key).
     pub fn item_shortcut(&mut self, text: &str, hint: &str) -> bool {
+        self.natural = self.natural.max(self.ui.menu_row_width(text, hint));
         self.ui.set_next_width(self.width);
         let r = self.ui.menu_row(text, false, hint);
         if r.clicked {
@@ -53,6 +56,7 @@ impl Menu<'_, '_> {
     /// A checkable item; `checked` is toggled on click. Returns `true` when toggled. The
     /// menu stays open (toggles are usually flipped several at a time).
     pub fn toggle(&mut self, text: &str, checked: &mut bool) -> bool {
+        self.natural = self.natural.max(self.ui.menu_row_width(text, ""));
         self.ui.set_next_width(self.width);
         let r = self.ui.menu_row(text, *checked, "");
         if r.clicked {
@@ -60,6 +64,22 @@ impl Menu<'_, '_> {
             return true;
         }
         false
+    }
+
+    /// The next row's identity, for rows whose labels may repeat.
+    pub(super) fn set_next_id(&mut self, source: impl core::hash::Hash) {
+        self.ui.set_next_id(source);
+    }
+
+    /// One row of a single choice; picking it closes the menu.
+    pub(super) fn choice(&mut self, text: &str, selected: bool) -> bool {
+        self.natural = self.natural.max(self.ui.menu_row_width(text, ""));
+        self.ui.set_next_width(self.width);
+        let r = self.ui.menu_row(text, selected, "");
+        if r.clicked {
+            self.ui.gui().close_popups();
+        }
+        r.clicked
     }
 
     /// A group separator: a rule with a little air on both sides.
@@ -135,11 +155,11 @@ impl Ui<'_> {
         if open {
             // Remember which bar owns the open menu so siblings can take over on hover.
             self.gui().set_scalar(bar_id.with("open_menu"), 1.0);
-            let width = POPUP_MIN_WIDTH;
             let anchor = r.rect;
+            let (width, x) = self.popup_span(id, anchor.min.x);
             let max_h = self.gui().size().y - anchor.max.y - 8.0;
             let rect = Rect::from_min_size(
-                Vec2::new(anchor.min.x, anchor.max.y),
+                Vec2::new(x, anchor.max.y),
                 Vec2::new(width, max_h.max(style.row_height)),
             );
             let prev = self.gui().layer();
@@ -163,8 +183,11 @@ impl Ui<'_> {
                     ui: &mut c,
                     id,
                     width: width - 2.0 - POPUP_PAD * 2.0,
+                    natural: 0.0,
                 };
                 add(&mut menu);
+                let natural = menu.natural;
+                c.gui().set_scalar(id.with("menu_natural"), natural);
                 c.used_size()
             };
             let outer =
@@ -215,12 +238,32 @@ impl Ui<'_> {
             let at = self.gui().mouse();
             self.gui().set_vec2(id, Some(at));
         }
+        let at = self.gui().vec2(id).unwrap_or(response.rect.min);
+        self.popup_menu(id, at, add);
+    }
+
+    /// Width and left edge of the popup `id` anchored at `x`: wide enough for last
+    /// frame's content, and inside the window.
+    fn popup_span(&mut self, id: Id, x: f32) -> (f32, f32) {
+        let natural = self.gui().scalar(id.with("menu_natural"));
+        let screen = self.gui().size().x;
+        let width = (natural + 2.0 + POPUP_PAD * 2.0)
+            .max(POPUP_MIN_WIDTH)
+            .min((screen - 2.0).max(1.0));
+        (width, x.min(screen - width - 1.0).max(1.0))
+    }
+
+    /// The menu `id` with its top left corner at `at`, while it is open.
+    pub(super) fn popup_menu(&mut self, id: Id, at: Vec2, add: impl FnOnce(&mut Menu<'_, '_>)) {
         if !self.gui().is_open(id) {
             return;
         }
         let style = self.style().clone();
-        let at = self.gui().vec2(id).unwrap_or(response.rect.min);
-        let width = POPUP_MIN_WIDTH;
+        let (width, x) = self.popup_span(id, at.x);
+        // Keep the whole menu on screen, using the height it had last frame.
+        let screen_h = self.gui().size().y;
+        let height = self.gui().scalar(id.with("menu_height"));
+        let at = Vec2::new(x, at.y.min(screen_h - height - 1.0).max(0.0));
         let prev = self.gui().layer();
         self.gui().set_layer(LAYER_POPUP);
         let paint = self.gui().begin_window_popup_paint();
@@ -238,11 +281,16 @@ impl Ui<'_> {
                 ui: &mut c,
                 id,
                 width: width - 2.0 - POPUP_PAD * 2.0,
+                natural: 0.0,
             };
             add(&mut menu);
+            let natural = menu.natural;
+            c.gui().set_scalar(id.with("menu_natural"), natural);
             c.used_size()
         };
         let outer = Rect::from_min_size(at, Vec2::new(width, used.y + 2.0 + POPUP_PAD * 2.0));
+        self.gui()
+            .set_scalar(id.with("menu_height"), outer.height());
         self.gui()
             .fill_reserved(border, outer.expand(1.0), style.palette.line_hard);
         self.gui().fill_reserved(handle, outer, style.palette.popup);

@@ -1,4 +1,11 @@
-use super::{Cursor, Key, Range, Rect, Response, Sense, TextResponse, TextStyle, Ui, Vec2};
+use super::{
+    Cursor, Id, Key, NumberCommit, NumberReject, Range, Rect, Response, Sense, TextResponse,
+    TextStyle, Ui, Vec2,
+};
+
+/// Number-field draft states; an untouched one is zero.
+const EDITED: f32 = 1.0;
+const HELD: f32 = 2.0;
 
 impl Ui<'_> {
     // ----- numbers -----------------------------------------------------------------
@@ -69,9 +76,9 @@ impl Ui<'_> {
         self.drag_value_edit(value, speed, range, decimals).response
     }
 
-    /// Drag a number or double-click to edit it. Valid finite text commits on Enter or
-    /// focus loss; Escape cancels. `changed` reports changes to the numeric value,
-    /// and `submitted` reports a successful text commit.
+    /// Drag a number, or double-click / Tab to it to type a new one over the selected
+    /// text. Enter commits, Escape returns to the value, and by default so does losing
+    /// focus; Tab moves on without committing. See [`Self::drag_value_edit_with`].
     pub fn drag_value_edit(
         &mut self,
         value: &mut f32,
@@ -79,56 +86,175 @@ impl Ui<'_> {
         range: Range,
         decimals: usize,
     ) -> TextResponse {
+        self.drag_value_edit_with(value, speed, range, decimals, NumberCommit::default())
+    }
+
+    /// [`Self::drag_value_edit`] with a choice of committing gestures. A draft that is
+    /// not a finite number is reported in `rejected` and Tab does not leave it. A field
+    /// nobody typed into never rewrites `value`. Committed numbers are clamped to `range`.
+    pub fn drag_value_edit_with(
+        &mut self,
+        value: &mut f32,
+        speed: f32,
+        range: Range,
+        decimals: usize,
+        commit: NumberCommit,
+    ) -> TextResponse {
         let style = self.style().clone();
         let id = self.next_widget_id("drag");
         let edit_id = id.with("edit");
+        let state_id = id.with("state");
         let before = *value;
         let size = self.resolve_size(Vec2::new(80.0, style.control_height));
-        let editing = self.gui().string(edit_id).is_some();
-        if editing {
-            let mut buf = self.gui().string(edit_id).cloned().unwrap_or_default();
+        // A host may disable its fields for a moment while it applies an edit. A field
+        // that just took input stays in the Tab order and keeps its draft meanwhile.
+        let enabled = self.enabled();
+        let (was_enabled, was_drawn) = self.gui().field_drawn(edit_id, enabled);
+        // Disabled too long, or away so long that leaving it would now commit: what
+        // was typed must never be applied later. A draft that only Enter commits may
+        // be left and come back to.
+        let stale = if enabled {
+            !was_drawn && commit.on_blur
+        } else {
+            !was_enabled
+        };
+        if stale && self.gui().string(edit_id).is_some() {
+            self.gui().set_string(edit_id, None);
+            if self.gui().has_focus(edit_id) {
+                self.gui().set_focus(None);
+            }
+        }
+        let recent = enabled || was_enabled;
+        if recent && self.gui().tab_arrived(edit_id) && self.gui().string(edit_id).is_none() {
+            self.begin_number_edit(edit_id, state_id, *value, decimals);
+        }
+        if let Some(mut buf) = self.gui().string(edit_id).cloned() {
             let t = self.text_field(edit_id, &mut buf, size, "");
             let focused = self.gui().has_focus(edit_id);
-            let cancelled = !self.enabled() || self.gui().key_pressed(Key::Escape);
-            let parsed = buf.trim().parse::<f32>().ok().filter(|v| v.is_finite());
-            let commit = !cancelled && (t.submitted || !focused);
-            let submitted = commit && parsed.is_some();
-            if cancelled || submitted || !focused {
-                if submitted {
-                    if let Some(v) = parsed {
-                        *value = range.clamp(v);
+            let state = self.gui().scalar(state_id);
+            // Typing the shown text again changes nothing on screen but is still an entry.
+            let retyped = focused && self.gui().entering_text();
+            let edited = t.changed || retyped || state >= EDITED;
+            let mut held = state >= HELD;
+            let parsed = match buf.trim().parse::<f32>() {
+                Ok(v) if v.is_finite() => Ok(v),
+                Ok(_) => Err(NumberReject::NotFinite),
+                Err(_) => Err(NumberReject::NotANumber),
+            };
+            // `Some(apply)` ends the edit.
+            let mut close = None;
+            let mut submitted = false;
+            let mut rejected = None;
+            let mut blurred = false;
+            let paused = !self.enabled();
+            if paused {
+                self.gui().tab_stop(edit_id, t.response.rect);
+            }
+            if self.gui().key_pressed(Key::Escape) {
+                close = Some(false);
+            } else if paused {
+                // `text_field` took nothing in; the typing waits until it can.
+                if self.gui().has_focus(edit_id) {
+                    self.gui().defer_input();
+                }
+            } else if t.submitted {
+                match parsed {
+                    Ok(_) => {
+                        submitted = true;
+                        close = Some(edited);
                     }
+                    Err(reason) => rejected = Some(reason),
+                }
+            } else if self.gui().tab_leaving(edit_id) {
+                if !edited {
+                    close = Some(false);
+                } else if let Err(reason) = parsed {
+                    rejected = Some(reason);
+                    self.gui().refuse_tab();
+                } else if commit.on_tab {
+                    submitted = true;
+                    close = Some(true);
+                } else {
+                    held = true;
+                }
+            } else if !focused {
+                if !edited {
+                    close = Some(false);
+                } else if !held && commit.on_blur {
+                    submitted = parsed.is_ok();
+                    rejected = parsed.err();
+                    blurred = true;
+                    close = Some(submitted);
+                } else {
+                    held = true;
+                }
+            }
+            if let Some(apply) = close {
+                if let (true, Ok(v)) = (apply, parsed) {
+                    *value = range.clamp(v);
                 }
                 self.gui().set_string(edit_id, None);
-                if focused {
+                // Tab still needs to know where it starts from.
+                if self.gui().has_focus(edit_id) && !self.gui().tab_leaving(edit_id) {
                     self.gui().set_focus(None);
                 }
             } else {
                 self.gui().set_string(edit_id, Some(buf));
+                let state = if held {
+                    HELD
+                } else if edited {
+                    EDITED
+                } else {
+                    0.0
+                };
+                self.gui().set_scalar(state_id, state);
+                if held {
+                    self.mark_unapplied(&t.response);
+                }
             }
             return TextResponse {
                 response: t.response,
                 changed: value.to_bits() != before.to_bits(),
                 submitted,
+                rejected,
+                blurred,
             };
         }
-        let text = format!("{value:.decimals$}");
-        let measured = self
-            .gui()
-            .measure_styled(&text, style.font_size, TextStyle::MONO);
         let r = self.allocate_response(size, Sense::DRAG, id);
         let enabled = self.enabled();
+        if recent {
+            self.gui().tab_stop(edit_id, r.rect);
+        }
         if r.pressed {
             self.gui().set_scalar(id.with("start_value"), *value);
         }
+        // With only Enter committing, a drag fills the draft instead of the value.
+        let enter_only = !commit.on_tab && !commit.on_blur;
+        let mut preview = None;
         if enabled && (r.dragged || r.drag_released) {
             if let Some(origin) = self.gui().mouse_press_origin(crate::MouseButton::Left) {
                 let start = self.gui().scalar(id.with("start_value"));
-                *value = range.clamp(start + (self.gui().mouse().x - origin.x) * speed);
+                let dragged = range.clamp(start + (self.gui().mouse().x - origin.x) * speed);
+                if enter_only {
+                    preview = Some(dragged);
+                } else {
+                    *value = dragged;
+                }
             }
         }
+        let text = format!("{:.decimals$}", preview.unwrap_or(*value));
+        if r.drag_released && text != format!("{value:.decimals$}") {
+            if let Some(dragged) = preview {
+                self.begin_number_edit(edit_id, state_id, dragged, decimals);
+                self.gui().set_scalar(state_id, HELD);
+                self.gui().request_focus(edit_id);
+            }
+        }
+        let measured = self
+            .gui()
+            .measure_styled(&text, style.font_size, TextStyle::MONO);
         if enabled && r.double_clicked {
-            self.gui().set_string(edit_id, Some(text.clone()));
+            self.begin_number_edit(edit_id, state_id, *value, decimals);
             self.gui().request_focus(edit_id);
             self.gui().clear_active();
         }
@@ -156,7 +282,34 @@ impl Ui<'_> {
             response: r,
             changed: value.to_bits() != before.to_bits(),
             submitted: false,
+            rejected: None,
+            blurred: false,
         }
+    }
+
+    /// A held draft is not the value: a heavier outline and a `!`, so that it does not
+    /// rest on colour alone.
+    pub fn mark_unapplied(&mut self, field: &Response) {
+        let style = self.style().clone();
+        let danger = style.palette.danger;
+        let rect = field.rect;
+        let gui = self.gui();
+        gui.paint_rounded_rect_outline(rect, style.radius.field, 2.0, danger);
+        let size = gui.measure_styled("!", style.font_size, TextStyle::SEMIBOLD);
+        let at = Vec2::new(rect.max.x - size.x - 5.0, rect.center().y - size.y * 0.5);
+        gui.push_clip(rect);
+        gui.paint_text_styled("!", at, style.font_size, danger, TextStyle::SEMIBOLD);
+        gui.pop_clip();
+        gui.tooltip(field.id, "Not applied: Enter applies, Escape discards");
+    }
+
+    /// Start typing into a number field, with the whole value selected.
+    fn begin_number_edit(&mut self, edit_id: Id, state_id: Id, value: f32, decimals: usize) {
+        let text = format!("{value:.decimals$}");
+        let gui = self.gui();
+        gui.select_all_text(edit_id, text.chars().count());
+        gui.set_scalar(state_id, 0.0);
+        gui.set_string(edit_id, Some(text));
     }
 
     /// A progress bar (`0..=1`): a sunken groove with an accent fill.

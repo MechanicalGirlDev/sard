@@ -50,6 +50,8 @@ pub struct TextRenderer {
     /// `(text, size bits, style)` → `(width, height)`; shaping is the cost, and labels
     /// repeat.
     measure_cache: HashMap<(String, u32, MeasureKey), (f32, f32)>,
+    /// `(mono, weight)` → the family and weight that draw it (see `face_attrs`).
+    faces: HashMap<(bool, u16), Option<(glyphon::FamilyOwned, u16)>>,
 }
 
 impl TextRenderer {
@@ -75,6 +77,7 @@ impl TextRenderer {
             mono_family: glyphon::FamilyOwned::Monospace,
             layer: 0,
             measure_cache: HashMap::new(),
+            faces: HashMap::new(),
         }
     }
 
@@ -82,7 +85,7 @@ impl TextRenderer {
     /// `FamilyOwned::Name("Noto Sans JP".into())`, …). Clears the measure cache.
     pub fn set_family(&mut self, family: glyphon::FamilyOwned) {
         self.family = family;
-        self.measure_cache.clear();
+        self.clear_font_caches();
     }
 
     /// Pick the proportional and monospace families by name (`"Segoe UI"`, `"Consolas"`);
@@ -90,20 +93,80 @@ impl TextRenderer {
     pub fn set_family_names(&mut self, sans: &str, mono: &str) {
         self.family = glyphon::FamilyOwned::Name(sans.into());
         self.mono_family = glyphon::FamilyOwned::Name(mono.into());
-        self.measure_cache.clear();
+        self.clear_font_caches();
     }
 
     /// Use this family for text drawn with [`TextStyle::mono`]. Clears the measure cache.
     pub fn set_mono_family(&mut self, family: glyphon::FamilyOwned) {
         self.mono_family = family;
-        self.measure_cache.clear();
+        self.clear_font_caches();
     }
 
     /// Register font data (TTF / OTF bytes) with the font database, so it can be selected
     /// by name with [`Self::set_family`] and used as a fallback.
     pub fn load_font_data(&mut self, data: Vec<u8>) {
         self.font_system.db_mut().load_font_data(data);
+        self.clear_font_caches();
+    }
+
+    fn clear_font_caches(&mut self) {
         self.measure_cache.clear();
+        self.faces.clear();
+    }
+
+    /// Attributes for `style`, keeping other weights in the family that draws regular
+    /// text. Shaping only accepts an exact weight: a family without it would otherwise
+    /// lose to any installed font that has it, and spaces could come from an emoji font.
+    fn face_attrs(&mut self, style: TextStyle) -> (glyphon::FamilyOwned, TextStyle) {
+        let key = (style.mono, style.weight);
+        if !self.faces.contains_key(&key) {
+            let face = self.nearest_face(style);
+            drop(self.faces.insert(key, face));
+        }
+        let configured = if style.mono {
+            &self.mono_family
+        } else {
+            &self.family
+        };
+        match self.faces.get(&key) {
+            Some(Some((family, weight))) => (
+                family.clone(),
+                TextStyle {
+                    weight: *weight,
+                    ..style
+                },
+            ),
+            _ => (configured.clone(), style),
+        }
+    }
+
+    fn nearest_face(&mut self, style: TextStyle) -> Option<(glyphon::FamilyOwned, u16)> {
+        let regular = TextStyle {
+            weight: TextStyle::NORMAL.weight,
+            ..style
+        };
+        if style.weight == regular.weight {
+            return None;
+        }
+        let attrs = attrs_for(&self.family, &self.mono_family, regular);
+        self.scratch_buffer
+            .set_text("a", &attrs, Shaping::Advanced, None);
+        self.scratch_buffer
+            .shape_until_scroll(&mut self.font_system, false);
+        let id = self
+            .scratch_buffer
+            .layout_runs()
+            .find_map(|run| run.glyphs.first().map(|glyph| glyph.font_id))?;
+        let name = self.font_system.db().face(id)?.families.first()?.0.clone();
+        let weight = self
+            .font_system
+            .db()
+            .faces()
+            .filter(|face| face.families.iter().any(|(family, _)| *family == name))
+            .map(|face| face.weight.0)
+            // Closest first; between equals, the heavier one.
+            .min_by_key(|&w| (w.abs_diff(style.weight), w < style.weight))?;
+        Some((glyphon::FamilyOwned::Name(name.as_str().into()), weight))
     }
 
     /// Tag subsequent entries with `layer`. [`Self::render_layer`] draws one layer at a
@@ -180,6 +243,7 @@ impl TextRenderer {
         color: [f32; 4],
         style: TextStyle,
     ) {
+        let (family, style) = self.face_attrs(style);
         let text = spaced(text, style.letter_spacing);
         let text = text.as_ref();
         let mut buffer = self.available_buffers.pop().unwrap_or_else(|| {
@@ -190,7 +254,7 @@ impl TextRenderer {
         });
 
         buffer.set_metrics(Metrics::new(font_size, font_size * 1.2));
-        let attrs = attrs_for(&self.family, &self.mono_family, style);
+        let attrs = attrs_for(&family, &family, style);
         buffer.set_text(text, &attrs, Shaping::Advanced, None);
         buffer.shape_until_scroll(&mut self.font_system, false);
 
@@ -232,11 +296,12 @@ impl TextRenderer {
     }
 
     fn measure_uncached(&mut self, text: &str, font_size: f32, style: TextStyle) -> (f32, f32) {
+        let (family, style) = self.face_attrs(style);
         let text = spaced(text, style.letter_spacing);
         let text = text.as_ref();
         self.scratch_buffer
             .set_metrics(Metrics::new(font_size, font_size * 1.2));
-        let attrs = attrs_for(&self.family, &self.mono_family, style);
+        let attrs = attrs_for(&family, &family, style);
         self.scratch_buffer
             .set_text(text, &attrs, Shaping::Advanced, None);
         self.scratch_buffer

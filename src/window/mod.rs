@@ -149,6 +149,13 @@ where
                     .then_some(winit::window::Fullscreen::Borderless(None)),
             );
 
+        let window_attrs = match self.settings.min_size {
+            Some((width, height)) => {
+                window_attrs.with_min_inner_size(winit::dpi::LogicalSize::new(width, height))
+            }
+            None => window_attrs,
+        };
+
         let window = Arc::new(
             event_loop
                 .create_window(window_attrs)

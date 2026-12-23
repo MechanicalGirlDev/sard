@@ -33,10 +33,16 @@ impl Ui<'_> {
         let ts = TextStyle::MONO;
         let r = self.allocate_response(size, Sense::DRAG, id);
         let chars: Vec<char> = text.chars().collect();
-        let mut edit = self.gui().text_edit(id, chars.len());
         let pad = 5.0;
         let text_x = r.rect.min.x + pad;
         let enabled = self.enabled();
+        if enabled {
+            self.gui().tab_stop(id, r.rect);
+            if self.gui().tab_arrived(id) {
+                self.gui().select_all_text(id, chars.len());
+            }
+        }
+        let mut edit = self.gui().text_edit(id, chars.len());
 
         if enabled && (r.pressed || r.dragged || r.drag_released) {
             self.gui().set_focus(Some(id));
@@ -121,6 +127,8 @@ impl Ui<'_> {
             response: r,
             changed,
             submitted,
+            rejected: None,
+            blurred: false,
         }
     }
 }

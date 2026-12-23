@@ -126,6 +126,12 @@ impl Gui {
         let _ = self.text_anchors.insert(id, value);
     }
 
+    /// Select all `len` characters of the field `id`.
+    pub(crate) fn select_all_text(&mut self, id: Id, len: usize) {
+        let _ = self.cursors.insert(id, len);
+        let _ = self.text_anchors.insert(id, 0);
+    }
+
     pub(crate) fn text_edit(&self, id: Id, len: usize) -> super::super::text_edit::TextEdit {
         let cursor = self.text_cursor(id).unwrap_or(len).min(len);
         super::super::text_edit::TextEdit {

@@ -17,7 +17,7 @@ use super::types::{Dir, Id, Rect, Response, Sense};
 
 mod model;
 
-pub use model::{ButtonKind, ButtonStyle, Range, TextResponse};
+pub use model::{ButtonKind, ButtonStyle, NumberCommit, NumberReject, Range, TextResponse};
 
 mod buttons;
 mod choices;
