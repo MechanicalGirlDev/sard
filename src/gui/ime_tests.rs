@@ -420,7 +420,7 @@ fn an_empty_or_control_commit_keeps_the_selection() -> anyhow::Result<()> {
 fn a_dead_input_method_gives_back_escape() -> anyhow::Result<()> {
     let (mut gui, mut text, _) = focused("値")?;
     let _ = frame(&mut gui, &mut text, &[preedit("に")]);
-    let _ = frame(&mut gui, &mut text, &[commit("\u{1b}")]);
+    let _ = frame(&mut gui, &mut text, &[preedit(""), commit("\u{1b}")]);
     anyhow::ensure!(text == "値", "{text:?}");
     anyhow::ensure!(!gui.has_focus(id()), "Escape did not arrive");
     anyhow::ensure!(gui.composition(id()).is_none());

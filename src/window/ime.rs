@@ -106,6 +106,19 @@ fn strip_control_commits(events: &mut Vec<Event>) {
     if !events.iter().any(dirty) {
         return;
     }
+    let escape =
+        |event: &Event| matches!(event, Event::Ime(ImeEvent::Commit(text)) if text == "\u{1b}");
+    let empty = |event: &Event| matches!(event, Event::Ime(ImeEvent::Preedit { text, .. }) if text.is_empty());
+    // winit ends the composition just before such a commit. That must not count as a
+    // composition ended by a key, or the restored Escape would be taken for that key.
+    let mut i = 1;
+    while i < events.len() {
+        if escape(&events[i]) && empty(&events[i - 1]) {
+            drop(events.remove(i - 1));
+        } else {
+            i += 1;
+        }
+    }
     *events = core::mem::take(events)
         .into_iter()
         .flat_map(|event| match event {
@@ -542,6 +555,14 @@ mod tests {
             filter.frame(&mut events, allowed);
             assert_eq!(names(&events), ["Ime(Disabled)", "Escape"], "{allowed}");
         }
+        // winit ends the composition first, in the same frame.
+        let mut filter = ImeFilter::default();
+        drop(run(&mut filter, vec![preedit("に")]));
+        let mut events = vec![preedit(""), commit("\u{1b}")];
+        filter.frame(&mut events, true);
+        // The GUI filters the same frame again.
+        ImeFilter::default().frame(&mut events, true);
+        assert_eq!(names(&events), ["Ime(Disabled)", "Escape"]);
         // Other control characters are dropped, never turned into keys.
         let mut filter = ImeFilter::default();
         for control in ["\r", "\t", "\u{8}", "\u{7f}"] {
