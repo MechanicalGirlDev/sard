@@ -12,7 +12,6 @@ impl Gui {
         self.begin_ime(&mut events);
         let events = events.as_slice();
         self.expire_pending_input(events);
-        self.text_input.update(events);
         self.size = Vec2::new(width.max(1) as f32, height.max(1) as f32);
         self.dt = dt;
         self.time += dt;
@@ -135,7 +134,7 @@ impl Gui {
             // A press anywhere defocuses; the field under the pointer re-claims focus.
             self.focus = None;
         }
-        self.move_tab_focus();
+        self.route_keys(events);
         // A capture ends on the release frame *after* widgets have seen it (so a click can
         // complete); anything still active with the button up is stale.
         if !self.down[0] && !self.released[0] {
@@ -157,32 +156,37 @@ impl Gui {
         self.text.begin_frame();
     }
 
-    /// Apply last frame's Tab to the fields it built, then take this frame's.
-    fn move_tab_focus(&mut self) {
+    /// Send this frame's keys on their way. The Tabs of the last frame are given their
+    /// fields, now that its fields are known, and the focus goes on by one of them.
+    fn route_keys(&mut self, events: &[Event]) {
         core::mem::swap(&mut self.tab_stops, &mut self.tab_stops_prev);
         self.tab_stops.clear();
-        core::mem::swap(&mut self.tab_stops_off, &mut self.tab_stops_off_prev);
-        self.tab_stops_off.clear();
         self.tab_arrived = None;
-        let pending = self.tab_pending.take();
         self.merge_tab_order();
-        // A click in the same frame wins over the keyboard.
-        if let Some(backward) = pending.filter(|_| !self.pressed[0]) {
-            if let Some(next) = self.next_tab_stop(backward) {
-                if self.focus != Some(next) {
-                    self.focus = Some(next);
-                    self.tab_arrived = Some(next);
-                    // It took nothing when the keys behind the Tab were pressed.
-                    if self.tab_stops_off_prev.contains(&next) {
-                        self.text_input.drop_carried_values();
-                    }
-                }
-            } else {
-                // Nowhere to go: what was typed behind the Tab was not for this field.
-                self.text_input.drop_carried_values();
+        // A click wins over the keyboard.
+        if self.pressed[0] {
+            self.text_input.cancel();
+        }
+        let mut from = self.text_input.last_target().or(self.focus);
+        for (backward, values) in self.text_input.take_tabs() {
+            // With nowhere to go, nothing behind the Tab has a field.
+            let Some(to) = self.next_tab_stop(from, backward) else {
+                break;
+            };
+            self.text_input.push(to, values);
+            from = Some(to);
+        }
+        // A value does not outlast a frame in which its field takes no input.
+        let stops = &self.tab_stops_prev;
+        self.text_input
+            .drop_values(|id| id.is_none_or(|id| stops.contains(&(id, true))));
+        self.text_input.update(events);
+        if let Some(to) = self.text_input.next() {
+            if self.focus != Some(to) {
+                self.focus = Some(to);
+                self.tab_arrived = Some(to);
             }
         }
-        self.tab_pending = self.text_input.tab();
     }
 
     /// Bring the Tab order up to date with the fields last built. One that is missing
@@ -191,7 +195,7 @@ impl Gui {
     fn merge_tab_order(&mut self) {
         let time = self.time;
         let stops = &self.tab_stops_prev;
-        let mut order: Vec<(Id, f32)> = stops.iter().map(|&id| (id, time)).collect();
+        let mut order: Vec<(Id, f32)> = stops.iter().map(|&(id, _)| (id, time)).collect();
         let mut at = 0;
         for &(id, seen) in &self.tab_order {
             if let Some(i) = order.iter().position(|&(other, _)| other == id) {
@@ -204,21 +208,19 @@ impl Gui {
         self.tab_order = order;
     }
 
-    /// Where Tab goes from the focused field.
-    fn next_tab_stop(&self, backward: bool) -> Option<Id> {
+    /// Where Tab goes from the field `from`.
+    fn next_tab_stop(&self, from: Option<Id>, backward: bool) -> Option<Id> {
         let stops = &self.tab_stops_prev;
         let order = &self.tab_order;
         let len = order.len();
-        let from = self
-            .focus
-            .and_then(|id| order.iter().position(|&(other, _)| other == id));
-        match from {
+        let is_stop = |id: &Id| stops.iter().any(|(stop, _)| stop == id);
+        match from.and_then(|id| order.iter().position(|&(other, _)| other == id)) {
             Some(at) => (1..=len)
                 .map(|step| if backward { len - step } else { step })
                 .map(|step| order[(at + step) % len].0)
-                .find(|id| stops.contains(id)),
-            None if backward => stops.last().copied(),
-            None => stops.first().copied(),
+                .find(is_stop),
+            None if backward => stops.last().map(|&(id, _)| id),
+            None => stops.first().map(|&(id, _)| id),
         }
     }
 
@@ -238,7 +240,7 @@ impl Gui {
             self.focus_next = None;
         }
         if self.window_lost {
-            self.text_input.drop_deferred_values();
+            self.text_input.drop_values(|_| false);
         }
         // Bookkeeping of fields that are gone. A draft keeps its own.
         let (frame, time, strings) = (self.frame, self.time, &self.strings);
@@ -296,8 +298,8 @@ impl Gui {
     }
 
     /// Whether characters are being entered this frame, deferred ones included.
-    pub(crate) fn entering_text(&self) -> bool {
-        self.text_input.has_text()
+    pub(crate) fn entering_text(&self, id: Id) -> bool {
+        self.text_input.has_text(id)
     }
 
     /// Whether Tab gave the field `id` the focus this frame (`id` as the field itself
@@ -312,29 +314,20 @@ impl Gui {
         let open = self.layer == LAYER_POPUP
             || (self.modal.is_none() && !self.modal_blocked_frame && self.popups_prev.is_empty());
         if open && self.clip_rect().contains(rect.center()) {
-            self.tab_stops.push(id);
-            if !takes_input {
-                self.tab_stops_off.push(id);
-            }
+            self.tab_stops.push((id, takes_input));
         }
     }
 
     /// Whether Tab is about to take focus from the field `id` to another one.
     pub(crate) fn tab_leaving(&self, id: Id) -> bool {
         self.focus == Some(id)
-            && self.tab_pending.is_some()
-            && self.tab_stops_prev.iter().any(|stop| *stop != id)
-    }
-
-    /// Forget a Tab that has not moved the focus yet, and what was typed behind it.
-    pub(crate) fn cancel_tab(&mut self) {
-        self.tab_pending = None;
-        self.text_input.drop_deferred();
+            && self.text_input.tab_follows()
+            && self.tab_stops_prev.iter().any(|&(stop, _)| stop != id)
     }
 
     /// Keep focus where it is (the focused field refuses to be left).
     pub(crate) fn refuse_tab(&mut self) {
-        self.cancel_tab();
+        self.text_input.cancel();
     }
 
     /// Whether Tab gave `id` the focus this frame.

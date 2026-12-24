@@ -154,7 +154,7 @@ impl Gui {
     ) -> (bool, bool) {
         let takes_commit = self.takes_commit(id);
         let result = if focused {
-            self.text_input.edit(text, state, takes_commit)
+            self.text_input.edit(id, text, state, takes_commit)
         } else {
             (false, false)
         };

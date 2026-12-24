@@ -1,7 +1,8 @@
 //! Single-line widget editing and clipboard input.
 
-use std::ops::Range;
+use std::{collections::VecDeque, ops::Range};
 
+use super::Id;
 use crate::window::event::{Event, ImeEvent, Key};
 
 #[derive(Clone, Copy)]
@@ -25,83 +26,107 @@ impl TextEdit {
 
 #[derive(Default)]
 pub(super) struct TextInput {
+    /// This frame's input for the focused field.
     events: Vec<Event>,
-    /// How many of `events` were carried over from the previous frame.
-    carried: usize,
-    /// Events typed after a Tab: they belong to the field it moves to.
-    deferred: Vec<Event>,
+    /// The field `events` were waiting for. `None`: whoever has the focus takes them.
+    target: Option<Id>,
+    /// The Tabs of this frame, `true` for Shift+Tab, each with what was typed after it.
+    /// Where they go is known once the frame's fields are.
+    tabs: Vec<(bool, Vec<Event>)>,
+    /// Fields still to be visited, each with what was typed for it: one a frame.
+    queue: VecDeque<(Id, Vec<Event>)>,
     // Keep ownership alive so other Linux applications can request copied text.
     clipboard: Option<arboard::Clipboard>,
 }
 
 impl TextInput {
+    /// Take in a frame's events. What comes before its first Tab follows what is
+    /// already queued.
     pub(super) fn update(&mut self, events: &[Event]) {
         self.events.clear();
-        // Typing that waited for a field does not follow a click to another one.
-        if events
-            .iter()
-            .any(|event| matches!(event, Event::MousePress { .. }))
-        {
-            self.deferred.clear();
+        self.target = None;
+        for event in events {
+            if !matches!(
+                event,
+                Event::KeyPress { .. } | Event::Text { .. } | Event::Ime(ImeEvent::Commit(_))
+            ) {
+                continue;
+            }
+            if let Some(backward) = tab_direction(event) {
+                self.tabs.push((backward, Vec::new()));
+                continue;
+            }
+            let values = match self.tabs.last_mut() {
+                Some((_, values)) => values,
+                None => &mut self.events,
+            };
+            values.push(event.clone());
         }
-        self.carried = self.deferred.len();
-        self.events.append(&mut self.deferred);
-        self.events.extend(
-            events
-                .iter()
-                .filter(|event| {
-                    matches!(
-                        event,
-                        Event::KeyPress { .. }
-                            | Event::Text { .. }
-                            | Event::Ime(ImeEvent::Commit(_))
-                    )
-                })
-                .cloned(),
-        );
-        if let Some(at) = self.events.iter().position(|e| tab_direction(e).is_some()) {
-            self.deferred = self.events.split_off(at + 1);
-            self.carried = self.carried.min(self.events.len());
+        if let Some((_, values)) = self.queue.back_mut() {
+            values.append(&mut self.events);
         }
     }
 
-    /// Forget the values waiting behind a Tab. The Tabs stay: the focus still goes
-    /// where the user sent it.
-    pub(super) fn drop_deferred_values(&mut self) {
-        self.deferred.retain(|event| tab_direction(event).is_some());
+    /// The Tabs of the last frame, to be given their fields.
+    pub(super) fn take_tabs(&mut self) -> Vec<(bool, Vec<Event>)> {
+        core::mem::take(&mut self.tabs)
     }
 
-    /// [`Self::drop_carried`], keeping its Tab.
-    pub(super) fn drop_carried_values(&mut self) {
-        let carried = core::mem::take(&mut self.carried);
-        let tabs: Vec<Event> = self
-            .events
-            .drain(..carried)
-            .filter(|event| tab_direction(event).is_some())
-            .collect();
-        self.carried = tabs.len();
-        drop(self.events.splice(..0, tabs));
+    /// The field the last queued Tab goes to.
+    pub(super) fn last_target(&self) -> Option<Id> {
+        self.queue.back().map(|(id, _)| *id)
     }
 
-    /// Forget what was typed behind this frame's Tab.
-    pub(super) fn drop_deferred(&mut self) {
-        self.deferred.clear();
+    pub(super) fn push(&mut self, id: Id, values: Vec<Event>) {
+        self.queue.push_back((id, values));
     }
 
-    /// Forget the input carried over from the previous frame.
-    pub(super) fn drop_carried(&mut self) {
-        drop(self.events.drain(..core::mem::take(&mut self.carried)));
+    /// Move on to the next queued field: its values are this frame's.
+    pub(super) fn next(&mut self) -> Option<Id> {
+        let (id, values) = self.queue.pop_front()?;
+        self.events = values;
+        self.target = Some(id);
+        Some(id)
     }
 
-    pub(super) fn has_text(&self) -> bool {
-        self.events.iter().any(
+    /// Whether a Tab is still to move the focus on.
+    pub(super) fn tab_follows(&self) -> bool {
+        !self.tabs.is_empty() || !self.queue.is_empty()
+    }
+
+    /// Forget the Tabs not yet acted on and what was typed behind them.
+    pub(super) fn cancel(&mut self) {
+        self.tabs.clear();
+        self.queue.clear();
+    }
+
+    /// Forget waiting values unless `keep` holds for their field (`None` for a Tab
+    /// without one yet). The Tabs stay: the focus still goes where the user sent it.
+    pub(super) fn drop_values(&mut self, keep: impl Fn(Option<Id>) -> bool) {
+        for (id, values) in &mut self.queue {
+            if !keep(Some(*id)) {
+                values.clear();
+            }
+        }
+        for (_, values) in &mut self.tabs {
+            if !keep(None) {
+                values.clear();
+            }
+        }
+    }
+
+    /// This frame's events, if they are for `id`.
+    fn events_for(&self, id: Id) -> &[Event] {
+        match self.target {
+            Some(target) if target != id => &[],
+            _ => &self.events,
+        }
+    }
+
+    pub(super) fn has_text(&self, id: Id) -> bool {
+        self.events_for(id).iter().any(
             |event| matches!(event, Event::Text { text } if text.chars().any(|c| !c.is_control())),
         )
-    }
-
-    /// This frame's Tab (`false`) or Shift+Tab (`true`).
-    pub(super) fn tab(&self) -> Option<bool> {
-        self.events.last().and_then(tab_direction)
     }
 
     fn clipboard(&mut self) -> Result<&mut arboard::Clipboard, arboard::Error> {
@@ -114,9 +139,10 @@ impl TextInput {
         }
     }
 
-    /// Apply this frame's events. IME commits go in only with `takes_commit`.
+    /// Apply this frame's events for `id`. IME commits go in only with `takes_commit`.
     pub(super) fn edit(
         &mut self,
+        id: Id,
         text: &mut String,
         state: &mut TextEdit,
         takes_commit: bool,
@@ -127,7 +153,7 @@ impl TextInput {
         let mut submitted = false;
         // Events must keep their order: select-all followed by typing replaces the
         // selection even when both arrive before a single rendered frame.
-        for index in 0..self.events.len() {
+        for index in 0..self.events_for(id).len() {
             match self.events[index].clone() {
                 Event::Text { text } => {
                     replace(&mut chars, state, &text);
@@ -240,29 +266,4 @@ fn replace(chars: &mut Vec<char>, state: &mut TextEdit, text: &str) {
     let cursor = selected.start + inserted.len();
     drop(chars.splice(selected, inserted));
     state.move_to(cursor, false);
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{Event, Key, TextInput};
-    use crate::window::event::Modifiers;
-
-    fn text(text: &str) -> Event {
-        Event::Text { text: text.into() }
-    }
-
-    #[test]
-    fn carried_input_is_dropped_once() {
-        let mut input = TextInput::default();
-        let tab = Event::KeyPress {
-            key: Key::Tab,
-            modifiers: Modifiers::default(),
-            handled: false,
-        };
-        input.update(&[tab, text("a")]);
-        input.update(&[text("b")]);
-        input.drop_carried();
-        input.drop_carried();
-        assert!(matches!(input.events.as_slice(), [Event::Text { text }] if text == "b"));
-    }
 }

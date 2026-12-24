@@ -77,13 +77,9 @@ pub struct Gui {
     fields_drawn: HashMap<Id, (u64, f32)>,
     fields_enabled: HashMap<Id, (u64, f32)>,
     /// Input fields built this frame / last frame, in build order.
-    tab_stops: Vec<Id>,
-    tab_stops_prev: Vec<Id>,
-    /// The stops of this frame, and of the last one, that took no input.
-    tab_stops_off: Vec<Id>,
-    tab_stops_off_prev: Vec<Id>,
-    /// Tab (`false`) or Shift+Tab (`true`) pressed this frame and not yet refused.
-    tab_pending: Option<bool>,
+    /// Each with whether it takes input.
+    tab_stops: Vec<(Id, bool)>,
+    tab_stops_prev: Vec<(Id, bool)>,
     /// Focus that a pending move (Tab or `request_focus`) delivered this frame.
     /// Input fields seen so far, with the last frame each was built enabled.
     /// The Tab order, with the fields that have just left it still in their places.
@@ -163,9 +159,6 @@ impl Gui {
             fields_enabled: HashMap::new(),
             tab_stops: Vec::new(),
             tab_stops_prev: Vec::new(),
-            tab_stops_off: Vec::new(),
-            tab_stops_off_prev: Vec::new(),
-            tab_pending: None,
             tab_order: Vec::new(),
             window_away: false,
             window_lost: false,

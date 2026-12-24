@@ -822,11 +822,9 @@ fn bookkeeping_for_fields_long_gone_is_dropped() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// A known gap, kept visible: the second Tab of one frame is acted on a frame later,
-/// against what is on screen then, so a field hidden meanwhile is passed over and the
-/// value behind it lands one field further on.
+/// The second Tab of one frame is acted on a frame later, but goes where it pointed
+/// when it was pressed.
 #[test]
-#[ignore = "needs input tagged with its field as it arrives"]
 fn a_field_hidden_while_a_burst_is_acted_on_is_not_passed_over() -> anyhow::Result<()> {
     let ctx = WgpuContext::new_blocking(None)?;
     let mut form = Form::new(&ctx, &[BLUR, BLUR, BLUR]);
@@ -866,8 +864,6 @@ fn a_typed_value_never_lands_in_another_field() -> anyhow::Result<()> {
         let mut focused = true;
         let mut script = Vec::new();
         let mut disabled_for = [0_u8; FIELDS];
-        // Tabs not yet acted on: one is a frame.
-        let mut queued = 0_u64;
         for frame in 0..60 {
             // Blinks only: a field off for long is skipped by Tab, which is another
             // test's business.
@@ -878,9 +874,8 @@ fn a_typed_value_never_lands_in_another_field() -> anyhow::Result<()> {
                     disabled_for[i] = 1 + u8::from(random.one_in(3));
                 }
                 form.enabled[i] = disabled_for[i] == 0;
-                form.hidden[i] = queued <= 1 && random.one_in(14);
+                form.hidden[i] = random.one_in(14);
             }
-            queued = queued.saturating_sub(1);
             let calm = form.enabled.iter().all(|e| *e) && form.hidden.iter().all(|h| !h);
             let mut events = Vec::new();
             if !focused {
@@ -903,18 +898,14 @@ fn a_typed_value_never_lands_in_another_field() -> anyhow::Result<()> {
                     typed_here = false;
                 }
             } else if focused {
-                // One Tab a frame when something is hidden: which fields a burst
-                // passes depends on what is on screen later.
-                let mut tabs = 0;
                 for _ in 0..=random.below(3) {
                     let Some(at) = user else { break };
                     match random.below(8) {
-                        0..=2 if calm || tabs == 0 => {
+                        0..=2 => {
                             let next = (1..=FIELDS)
                                 .map(|step| (at + step) % FIELDS)
                                 .find(|i| !form.hidden[*i]);
                             user = next;
-                            tabs += 1;
                             typed_here = false;
                             events.push(key(Key::Tab));
                             arrived += 1;
@@ -930,7 +921,6 @@ fn a_typed_value_never_lands_in_another_field() -> anyhow::Result<()> {
                         _ => break,
                     }
                 }
-                queued += tabs;
             }
             script.push(format!(
                 "{frame}: enabled {:?} hidden {:?} user {user:?} {:?}",
@@ -967,6 +957,27 @@ fn a_typed_value_never_lands_in_another_field() -> anyhow::Result<()> {
         arrived > 1000 && commits > 200,
         "too few: {arrived} {commits}"
     );
+    Ok(())
+}
+
+#[test]
+fn a_drag_does_not_outlast_the_typing_that_replaced_it() -> anyhow::Result<()> {
+    let ctx = WgpuContext::new_blocking(None)?;
+    let mut form = Form::new(&ctx, &[BOTH]);
+    let from = form.center(0)?;
+    // The button stays down while Tab turns the field into a text field.
+    drop(form.frame(&[press(from)]));
+    drop(form.frame(&[key(Key::Tab)]));
+    drop(form.frame(&[]));
+    drop(form.frame(&[key(Key::Escape)]));
+    let to = from + Vec2::new(30.0, 0.0);
+    drop(form.frame(&[Event::MouseMotion {
+        position: to.into(),
+        delta: (30.0, 0.0),
+        modifiers: Modifiers::default(),
+        handled: false,
+    }]));
+    anyhow::ensure!(form.values[0] == 1.0, "{:?}", form.values);
     Ok(())
 }
 
