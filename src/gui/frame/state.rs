@@ -151,17 +151,26 @@ impl Gui {
         id: Id,
         text: &mut String,
         state: &mut super::super::text_edit::TextEdit,
-        focused: bool,
+        keys: Option<core::ops::Range<usize>>,
     ) -> (bool, bool) {
         let takes_commit = self.takes_commit(id);
-        let result = if focused {
-            self.text_input.edit(id, text, state, takes_commit)
-        } else {
-            (false, false)
+        let result = match keys {
+            Some(keys) => self.text_input.edit(keys, text, state, takes_commit),
+            None => (false, false),
         };
         let _ = self.cursors.insert(id, state.cursor);
         let _ = self.text_anchors.insert(id, state.anchor);
         result
+    }
+
+    /// The keys a click of this frame has since taken the focus from `id` with, and
+    /// those of the field that has the focus.
+    pub(crate) fn keys_before_click(&self, id: Id) -> core::ops::Range<usize> {
+        self.text_input.before_click(id)
+    }
+
+    pub(crate) fn keys_after_click(&self, id: Id) -> core::ops::Range<usize> {
+        self.text_input.after_click(id)
     }
 
     /// String state (a field's edit buffer).

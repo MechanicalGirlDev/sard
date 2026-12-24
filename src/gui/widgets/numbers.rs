@@ -1,6 +1,6 @@
 use super::{
-    Cursor, Id, Key, NumberCommit, NumberReject, Range, Rect, Response, Sense, TextResponse,
-    TextStyle, Ui, Vec2,
+    Cursor, Id, NumberCommit, NumberReject, Range, Rect, Response, Sense, TextResponse, TextStyle,
+    Ui, Vec2,
 };
 
 /// Number-field draft states; an untouched one is zero.
@@ -137,11 +137,12 @@ impl Ui<'_> {
             let focused = self.gui().has_focus(edit_id);
             let state = self.gui().scalar(state_id);
             // Typing the shown text again changes nothing on screen but is still an entry.
-            let retyped =
-                focused && self.enabled() && !blocked && self.gui().entering_text(edit_id);
+            let retyped = self.enabled() && !blocked && self.gui().entering_text(edit_id);
             let edited = t.changed || retyped || state >= EDITED;
-            // What an interruption went through is left for a new Enter to apply.
-            let mut held = state >= HELD || edited && interrupted;
+            // What an interruption went through is left for a new Enter to apply, unless
+            // leaving the field commits anyway: then it is handed over as any blur, so
+            // that a host waiting for the draft to end is told, and told once.
+            let mut held = state >= HELD || edited && interrupted && !commit.on_blur;
             let parsed = match buf.trim().parse::<f32>() {
                 Ok(v) if v.is_finite() => Ok(v),
                 Ok(_) => Err(NumberReject::NotFinite),
@@ -153,7 +154,11 @@ impl Ui<'_> {
             let mut rejected = None;
             let mut blurred = false;
             let paused = !self.enabled();
-            if self.gui().key_pressed(Key::Escape) {
+            if self.gui().escapes(edit_id) {
+                // This Escape is spent here, even on a field that takes nothing else.
+                if focused {
+                    self.gui().use_keyboard();
+                }
                 close = Some(false);
             } else if paused {
                 // `text_field` took nothing in, and nothing is kept for later.
@@ -171,10 +176,10 @@ impl Ui<'_> {
                 } else if let Err(reason) = parsed {
                     rejected = Some(reason);
                     self.gui().refuse_tab();
-                } else if commit.on_tab && !held {
+                } else if commit.on_tab && !held && !interrupted {
                     submitted = true;
                     close = Some(true);
-                } else {
+                } else if !commit.on_tab || held {
                     held = true;
                 }
             } else if !focused {
@@ -220,6 +225,7 @@ impl Ui<'_> {
                 blurred,
             };
         }
+        self.gui().idle_focus(edit_id);
         let r = self.allocate_response(size, Sense::DRAG, id);
         let enabled = self.enabled();
         if usable {

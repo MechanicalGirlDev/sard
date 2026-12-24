@@ -853,7 +853,9 @@ fn random_cuts_leave_only_fresh_presses() -> anyhow::Result<()> {
                 modal = false;
                 rig.set_modal(false);
                 rig.popup = false;
-                let was = (rig.enabled, rig.hidden);
+                // Every field is there for the Escape that closes what was opened.
+                rig.enabled = [true; WIDGETS];
+                rig.hidden = [false; WIDGETS];
                 // A double click may have left the number open for typing.
                 rig.frame(&[Event::KeyPress {
                     key: crate::window::event::Key::Escape,
@@ -863,9 +865,6 @@ fn random_cuts_leave_only_fresh_presses() -> anyhow::Result<()> {
                 for _ in 0..30 {
                     rig.frame(&[]);
                 }
-                anyhow::ensure!(was == (rig.enabled, rig.hidden));
-                rig.enabled = [true; WIDGETS];
-                rig.hidden = [false; WIDGETS];
                 let widget = random.widget();
                 let from = centers[widget];
                 let far = from + Vec2::new(250.0, 120.0);

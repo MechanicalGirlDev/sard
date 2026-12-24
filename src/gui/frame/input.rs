@@ -134,6 +134,16 @@ impl Gui {
             }
         }
 
+        // Keys typed before a click that uncovers a field were typed while it was covered.
+        let uncovered = self.pressed[0]
+            && (self.modal_blocked_frame
+                || !press_over_popup
+                    && (!self.popups_prev.is_empty()
+                        || self
+                            .open_prev
+                            .keys()
+                            .any(|id| !self.open_kept.contains_key(id))));
+
         // What stayed open after last frame's press and Escape were dealt with.
         core::mem::swap(&mut self.open_before, &mut self.open_kept);
         self.open_kept.clone_from(&self.open);
@@ -141,11 +151,13 @@ impl Gui {
         if let Some(id) = self.focus_next.take() {
             self.focus = Some(id);
         }
+        let held_focus = self.focus;
+        self.focus_idle = false;
         if self.pressed[0] {
             // A press anywhere defocuses; the field under the pointer re-claims focus.
             self.focus = None;
         }
-        self.route_keys(events);
+        self.route_keys(events, held_focus, uncovered);
         // A capture ends on the release frame *after* widgets have seen it (so a click can
         // complete); anything still active with the button up is stale.
         if !self.down[0] && !self.released[0] {
@@ -173,15 +185,11 @@ impl Gui {
 
     /// Send this frame's keys on their way. The Tabs of the last frame are given their
     /// fields, now that its fields are known, and the focus goes on by one of them.
-    fn route_keys(&mut self, events: &[Event]) {
+    fn route_keys(&mut self, events: &[Event], held_focus: Option<Id>, uncovered: bool) {
         core::mem::swap(&mut self.tab_stops, &mut self.tab_stops_prev);
         self.tab_stops.clear();
         self.tab_arrived = None;
         self.merge_tab_order();
-        // A click wins over the keyboard.
-        if self.pressed[0] {
-            self.text_input.cancel();
-        }
         let mut from = self.text_input.last_target().or(self.focus);
         for (backward, values) in self.text_input.take_tabs() {
             // With nowhere to go, nothing behind the Tab has a field.
@@ -194,8 +202,12 @@ impl Gui {
         // A value does not outlast a frame in which its field takes no input.
         let stops = &self.tab_stops_prev;
         self.text_input
-            .drop_values(|id| id.is_none_or(|id| stops.contains(&(id, true))));
+            .drop_values(|id| id.is_some_and(|id| stops.contains(&(id, true))));
         self.text_input.update(events);
+        self.text_input.belongs_to(held_focus);
+        if uncovered {
+            self.text_input.drop_before_click();
+        }
         if let Some(to) = self.text_input.next() {
             if self.focus != Some(to) {
                 self.focus = Some(to);
@@ -254,9 +266,6 @@ impl Gui {
         if lost {
             self.focus_next = None;
         }
-        if self.window_lost {
-            self.text_input.drop_values(|_| false);
-        }
         // Bookkeeping of fields that are gone. A draft keeps its own.
         let (frame, time, strings) = (self.frame, self.time, &self.strings);
         let keep = |id: &Id, (f, t): &mut (u64, f32)| {
@@ -314,7 +323,17 @@ impl Gui {
 
     /// Whether characters are being entered this frame, deferred ones included.
     pub(crate) fn entering_text(&self, id: Id) -> bool {
-        self.text_input.has_text(id)
+        self.text_input.has_text(id, self.has_focus(id))
+    }
+
+    /// Whether this frame's Escape is one the field `id` may act on.
+    pub(crate) fn escapes(&self, id: Id) -> bool {
+        self.key_pressed(Key::Escape) && !self.text_input.escaped_elsewhere(id)
+    }
+
+    /// The focused field takes no input this frame: the keyboard is not claimed for it.
+    pub(crate) fn idle_focus(&mut self, id: Id) {
+        self.focus_idle |= self.has_focus(id);
     }
 
     /// Whether Tab gave the field `id` the focus this frame (`id` as the field itself
