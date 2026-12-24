@@ -50,7 +50,7 @@ impl Ui<'_> {
         let mut edit = self.gui().text_edit(id, chars.len());
 
         if enabled && (r.pressed || r.dragged || r.drag_released) {
-            self.gui().set_focus(Some(id));
+            self.gui().move_focus(Some(id));
             let origin = self.gui().mouse_press_position(crate::MouseButton::Left).x;
             let mouse = self.gui().mouse().x;
             for (mx, extend) in [(origin, self.gui().key_down(Key::Shift)), (mouse, true)]
@@ -77,7 +77,7 @@ impl Ui<'_> {
         }
         let (changed, submitted) = self.gui().edit_text(id, text, &mut edit, focused);
         if focused && self.gui().key_pressed(Key::Escape) {
-            self.gui().set_focus(None);
+            self.gui().move_focus(None);
         }
         let chars: Vec<char> = text.chars().collect();
 

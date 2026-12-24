@@ -67,8 +67,13 @@ impl TextInput {
 
     /// Forget the input that a frame after its own would act on.
     pub(super) fn drop_waiting(&mut self) {
-        drop(self.events.drain(..core::mem::take(&mut self.carried)));
+        self.drop_carried();
         self.deferred.clear();
+    }
+
+    /// Forget the input carried over from the previous frame.
+    pub(super) fn drop_carried(&mut self) {
+        drop(self.events.drain(..core::mem::take(&mut self.carried)));
     }
 
     pub(super) fn has_text(&self) -> bool {

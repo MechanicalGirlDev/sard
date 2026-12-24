@@ -127,7 +127,7 @@ impl Ui<'_> {
         if stale && self.gui().string(edit_id).is_some() {
             self.gui().set_string(edit_id, None);
             if self.gui().has_focus(edit_id) {
-                self.gui().set_focus(None);
+                self.gui().move_focus(None);
             }
         }
         if enabled && self.gui().tab_arrived(edit_id) && self.gui().string(edit_id).is_none() {
@@ -200,7 +200,7 @@ impl Ui<'_> {
                 self.gui().set_string(edit_id, None);
                 // Tab still needs to know where it starts from.
                 if self.gui().has_focus(edit_id) && !self.gui().tab_leaving(edit_id) {
-                    self.gui().set_focus(None);
+                    self.gui().move_focus(None);
                 }
             } else {
                 self.gui().set_string(edit_id, Some(buf));

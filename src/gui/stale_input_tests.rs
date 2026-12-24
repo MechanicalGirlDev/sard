@@ -51,6 +51,8 @@ struct Form {
     text: String,
     enabled: Vec<bool>,
     hidden: Vec<bool>,
+    /// Each field's response id while it is not being typed into.
+    ids: Vec<Id>,
 }
 
 impl Form {
@@ -62,8 +64,14 @@ impl Form {
             text: String::new(),
             enabled: vec![true; commits.len() + 1],
             hidden: vec![false; commits.len() + 1],
+            ids: Vec::new(),
         };
-        drop(form.frame(&[]));
+        form.ids = form
+            .frame(&[])
+            .iter()
+            .flatten()
+            .map(|r| r.response.id)
+            .collect();
         form
     }
 
@@ -371,6 +379,89 @@ fn keys_behind_a_tab_do_not_outlast_where_they_were_pressed() -> anyhow::Result<
     Ok(())
 }
 
+#[test]
+fn a_click_keeps_what_the_same_frame_typed_after_tab() -> anyhow::Result<()> {
+    let ctx = WgpuContext::new_blocking(None)?;
+    let mut form = Form::new(&ctx, &[ENTER_ONLY]);
+    let at = form.center(1)?;
+    let first = form.submitted(&[
+        press(at),
+        release(at),
+        key(Key::Tab),
+        typed("7"),
+        key(Key::Enter),
+    ]);
+    let later = form.submitted(&[]);
+    anyhow::ensure!(
+        first.is_empty() && later == [0] && form.values[0] == 7.0,
+        "{first:?} {later:?} {:?}",
+        form.values
+    );
+    // So does a field that Escape leaves.
+    let mut form = Form::new(&ctx, &[ENTER_ONLY]);
+    form.open(1)?;
+    drop(form.frame(&[key(Key::Escape), key(Key::Tab), typed("7"), key(Key::Enter)]));
+    let later = form.submitted(&[]);
+    anyhow::ensure!(later == [0] && form.values[0] == 7.0, "Escape: {later:?}");
+    // What was typed a frame earlier does not follow the focus a drag takes back.
+    let mut form = Form::new(&ctx, &[ENTER_ONLY]);
+    let at = form.center(1)?;
+    drop(form.frame(&[press(at)]));
+    drop(form.frame(&[key(Key::Tab), typed("7")]));
+    drop(form.frame(&[]));
+    anyhow::ensure!(form.text.is_empty(), "{:?}", form.text);
+    Ok(())
+}
+
+/// After any history: end every interruption in one frame and act in that same frame.
+/// Nothing of what that frame holds may be lost.
+fn input_of_a_return_frame_arrives(
+    form: &mut Form,
+    random: &mut Random,
+    window_focused: bool,
+    centers: &[Vec2],
+) -> anyhow::Result<()> {
+    // Let the last click and any drag run out; the fields stay as they were left.
+    drop(form.frame(&[release(Vec2::new(390.0, 290.0))]));
+    for _ in 0..30 {
+        drop(form.frame(&[]));
+    }
+    form.set_all(true, false);
+    let mut events = Vec::new();
+    if !window_focused {
+        events.push(Event::Focused { focused: true });
+    }
+    let text = centers[2];
+    events.extend([press(text), release(text)]);
+    form.text.clear();
+    if random.one_in(2) {
+        events.extend([typed("q"), key(Key::Enter)]);
+        let submitted = form.submitted(&events);
+        anyhow::ensure!(
+            form.text == "q" && submitted.contains(&2),
+            "typing into the clicked field: {:?} {submitted:?}",
+            form.text
+        );
+    } else {
+        // Tab wraps from the text field to the first number; Escape leaves the text
+        // field first, and Tab then starts from the first field.
+        let escape = random.one_in(2);
+        if escape {
+            events.push(key(Key::Escape));
+        }
+        events.extend([key(Key::Tab), typed("7"), key(Key::Enter)]);
+        form.values[0] = 1.0;
+        drop(form.frame(&events));
+        let submitted = form.submitted(&[]);
+        anyhow::ensure!(
+            submitted.contains(&0) && form.values[0] == 7.0,
+            "behind Tab (Escape {escape}): {submitted:?} {:?}",
+            form.values
+        );
+    }
+    Ok(())
+}
+
 /// xorshift64.
 struct Random(u64);
 
@@ -395,6 +486,7 @@ fn random_sequences_submit_only_from_a_current_enter() -> anyhow::Result<()> {
     let ctx = WgpuContext::new_blocking(None)?;
     let mut random = Random(0x2545_f491_4f6c_dd1d);
     let mut seen = 0_usize;
+    let mut returns = Random(0x9e37_79b9_7f4a_7c15);
     for run in 0..300 {
         let number = NumberCommit {
             on_tab: random.one_in(2),
@@ -412,6 +504,16 @@ fn random_sequences_submit_only_from_a_current_enter() -> anyhow::Result<()> {
         let mut fresh = [false; FIELDS];
         let mut script = Vec::new();
         for frame in 0..80 {
+            if returns.one_in(20) {
+                input_of_a_return_frame_arrives(&mut form, &mut returns, focused_window, &centers)
+                    .map_err(|error| {
+                        let tail = script[script.len().saturating_sub(8)..].join("\n");
+                        anyhow::anyhow!("run {run} frame {frame} {number:?}: {error}\n{tail}")
+                    })?;
+                focused_window = true;
+                behind_tab = false;
+                fresh = [false; FIELDS];
+            }
             for i in 0..FIELDS {
                 if random.one_in(if form.enabled[i] { 12 } else { 2 }) {
                     form.enabled[i] = !form.enabled[i];

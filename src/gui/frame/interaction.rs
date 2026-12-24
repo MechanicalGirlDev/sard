@@ -86,11 +86,21 @@ impl Gui {
         self.focus_next = Some(id);
     }
 
-    /// Focus `id` now.
+    /// Focus `id` now. Input still on its way to a field (typed ahead of a Tab, or
+    /// carried over from the last frame) is dropped: it was not meant for `id`.
     pub fn set_focus(&mut self, id: Option<Id>) {
         if self.focus != id {
             // Input carried over from an earlier frame was for the field being left.
             self.text_input.drop_waiting();
+        }
+        self.focus = id;
+    }
+
+    /// Focus `id` now as a field's own doing (clicked, dragged, closed or left with
+    /// Escape). Unlike [`Self::set_focus`] it keeps what this frame typed after its Tab.
+    pub(crate) fn move_focus(&mut self, id: Option<Id>) {
+        if self.focus != id {
+            self.text_input.drop_carried();
         }
         self.focus = id;
     }
