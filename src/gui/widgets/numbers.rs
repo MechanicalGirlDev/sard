@@ -82,8 +82,10 @@ impl Ui<'_> {
     ///
     /// Input never waits for a field. What is pressed while it is disabled, not drawn or
     /// in a background window is gone. An Enter or Tab from before such a spell commits
-    /// nothing afterwards. A draft whose field is disabled or not drawn for more than a
-    /// second is dropped without a report.
+    /// nothing afterwards. A draft whose field is disabled for more than a second is
+    /// dropped without a report. So is the draft of a field that commits on losing focus
+    /// when it is not drawn for that long; a field without that gesture keeps its draft
+    /// while hidden, and only a new Enter applies it.
     ///
     /// **A field that commits on losing focus, as this one does, can report `submitted`
     /// together with `blurred` without any confirming action of the user**: when the
