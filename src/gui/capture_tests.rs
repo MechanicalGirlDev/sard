@@ -188,7 +188,7 @@ impl Rig {
 fn a_cut_off_capture_is_gone_for_every_widget() -> anyhow::Result<()> {
     let ctx = WgpuContext::new_blocking(None)?;
     for how in CUTS {
-        for widget in [SLIDER, DRAG, BUTTON, REGION] {
+        for widget in [SLIDER, DRAG, REGION] {
             for released in [false, true] {
                 let mut rig = Rig::new(&ctx);
                 let from = rig.at(widget);
@@ -461,7 +461,10 @@ fn a_drag_survives_scrolling_slow_frames_and_leaving_the_window() -> anyhow::Res
 #[test]
 fn a_tree_drag_cut_off_drops_nothing() -> anyhow::Result<()> {
     let ctx = WgpuContext::new_blocking(None)?;
-    for how in ["control", "not built", "window", "modal", "popup"] {
+    for (how, sense) in ["control", "not built", "window", "modal", "popup"]
+        .into_iter()
+        .flat_map(|how| [(how, Sense::DRAG), (how, Sense::CLICK)])
+    {
         let mut gui = Gui::new(&ctx, wgpu::TextureFormat::Rgba8Unorm);
         let mut drag = TreeDrag::default();
         let popup = Id::new("popup");
@@ -472,11 +475,8 @@ fn a_tree_drag_cut_off_drops_nothing() -> anyhow::Result<()> {
                 let mut ui = gui.root();
                 for row in 0..2_u32 {
                     let y = f32::from(u8::from(row == 1)) * 40.0;
-                    let r = ui.interact(
-                        Id::new(("row", row)),
-                        Rect::new(0.0, y, 100.0, 20.0),
-                        Sense::DRAG,
-                    );
+                    let r =
+                        ui.interact(Id::new(("row", row)), Rect::new(0.0, y, 100.0, 20.0), sense);
                     let _ = drag.row(&mut ui, row, &r, true);
                 }
                 drag.finish(&mut ui, |_, _, at| Some(at)).is_some()
@@ -602,6 +602,87 @@ fn a_text_selection_follows_the_pointer_until_it_is_cut() -> anyhow::Result<()> 
     Ok(())
 }
 
+/// A lost click on a button that stops a robot is worse than a resumed one.
+#[test]
+fn a_click_survives_a_frame_without_its_button() -> anyhow::Result<()> {
+    let ctx = WgpuContext::new_blocking(None)?;
+    for how in ["disabled", "hidden", "popup flag"] {
+        for lasting in [1, 2, 30] {
+            let mut rig = Rig::new(&ctx);
+            let at = rig.at(BUTTON);
+            rig.frame(&[press(at)]);
+            match how {
+                "disabled" => rig.enabled = [false; WIDGETS],
+                "hidden" => rig.hidden = [true; WIDGETS],
+                _ => {}
+            }
+            for _ in 0..lasting {
+                if how == "popup flag" {
+                    rig.gui.set_open(Id::new("never drawn"), true);
+                }
+                rig.frame(&[]);
+            }
+            rig.enabled = [true; WIDGETS];
+            rig.hidden = [false; WIDGETS];
+            rig.frame(&[release(at)]);
+            anyhow::ensure!(rig.clicked, "{how} for {lasting}");
+        }
+    }
+    Ok(())
+}
+
+/// The release found no widget: the next press is nevertheless its own.
+#[test]
+fn a_release_nothing_took_does_not_swallow_the_next_press() -> anyhow::Result<()> {
+    let ctx = WgpuContext::new_blocking(None)?;
+    let mut rig = Rig::new(&ctx);
+    let (button, slider) = (rig.at(BUTTON), rig.at(SLIDER));
+    rig.frame(&[press(button)]);
+    rig.hidden = [true; WIDGETS];
+    rig.frame(&[release(button)]);
+    rig.hidden = [false; WIDGETS];
+    rig.frame(&[press(slider)]);
+    anyhow::ensure!(rig.slider == 50.0, "{}", rig.slider);
+    Ok(())
+}
+
+#[test]
+fn a_capture_taken_by_hand_before_a_press_keeps_the_press_to_itself() -> anyhow::Result<()> {
+    let ctx = WgpuContext::new_blocking(None)?;
+    let mut rig = Rig::new(&ctx);
+    let button = rig.at(BUTTON);
+    rig.gui.set_active(Id::new("other"));
+    rig.frame(&[press(button)]);
+    rig.frame(&[release(button)]);
+    anyhow::ensure!(!rig.clicked);
+    Ok(())
+}
+
+/// Only a popup that is really drawn interrupts.
+#[test]
+fn an_open_flag_no_popup_answers_to_interrupts_no_drag() -> anyhow::Result<()> {
+    let ctx = WgpuContext::new_blocking(None)?;
+    for widget in [SLIDER, DRAG, REGION] {
+        let mut rig = Rig::new(&ctx);
+        let from = rig.at(widget);
+        rig.frame(&[press(from)]);
+        let mut at = from;
+        for step in 1..5_u8 {
+            // A new one each frame.
+            rig.gui.set_open(Id::new(("never drawn", step)), true);
+            let to = from + Vec2::new(f32::from(step) * 8.0, 0.0);
+            let before = rig.values();
+            rig.frame(&[motion(at, to)]);
+            at = to;
+            anyhow::ensure!(
+                rig.values() != before || widget == REGION && rig.steered,
+                "widget {widget} step {step}: {before:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
 /// A widget pressed in a frame that covers it after all never has that press.
 #[test]
 fn a_press_taken_under_a_cover_does_not_wake_up() -> anyhow::Result<()> {
@@ -613,6 +694,7 @@ fn a_press_taken_under_a_cover_does_not_wake_up() -> anyhow::Result<()> {
     // Something built before the widget opens a popup in the frame of the press.
     gui.set_open(popup, true);
     let _ = gui.interact(id, area, Sense::DRAG);
+    gui.register_popup(Rect::new(200.0, 200.0, 20.0, 20.0));
     gui.set_open(popup, false);
     for _ in 0..3 {
         gui.begin_frame(&[], 400, 300, 0.016);
@@ -740,6 +822,8 @@ fn random_cuts_leave_only_fresh_presses() -> anyhow::Result<()> {
         let mut modal_before = false;
         let mut modal = false;
         let mut script = Vec::new();
+        // Whether the button holds a press: only the window takes it away.
+        let mut pressed_button = false;
         for frame in 0..80 {
             for i in 0..WIDGETS {
                 if random.one_in(if rig.enabled[i] { 15 } else { 2 }) {
@@ -755,6 +839,9 @@ fn random_cuts_leave_only_fresh_presses() -> anyhow::Result<()> {
             }
             if random.one_in(if rig.popup { 2 } else { 30 }) {
                 rig.popup = !rig.popup;
+            }
+            if random.one_in(12) {
+                rig.gui.set_open(Id::new(("never drawn", run, frame)), true);
             }
             let mut events = Vec::new();
             let mut lost = false;
@@ -805,15 +892,28 @@ fn random_cuts_leave_only_fresh_presses() -> anyhow::Result<()> {
                 rig.clicked,
                 rig.steered,
             ];
-            for i in 0..WIDGETS {
+            let covered = modal || modal_before || popup_before;
+            let there = rig.enabled[BUTTON] && !rig.hidden[BUTTON] && !covered;
+            if pressed_on.is_some() {
+                pressed_button = pressed_on == Some(BUTTON) && there;
+            }
+            // Opening a modal takes every capture, as on the base.
+            pressed_button &= focused && !lost && !modal;
+            let want = released && pressed_button && there && rig.rects[BUTTON].contains(mouse);
+            anyhow::ensure!(
+                rig.clicked == want,
+                "run {run}: the button: {} want {want}\n{}",
+                rig.clicked,
+                script[script.len().saturating_sub(8)..].join("\n")
+            );
+            pressed_button &= !released;
+            for i in [SLIDER, DRAG, REGION] {
                 let cut = !rig.enabled[i]
                     || rig.hidden[i]
                     || !focused
                     || lost
                     || modal
                     || modal_before
-                    // A popup not yet shown is closed by the press itself.
-                    || (rig.popup && pressed_on.is_none())
                     || popup_before;
                 if pressed_on.is_some() {
                     held[i] = pressed_on == Some(i);
@@ -898,6 +998,7 @@ fn random_cuts_leave_only_fresh_presses() -> anyhow::Result<()> {
                 );
                 returned += 1;
                 held = [false; WIDGETS];
+                pressed_button = false;
                 popup_before = false;
                 modal_before = false;
                 mouse = far;
@@ -908,5 +1009,32 @@ fn random_cuts_leave_only_fresh_presses() -> anyhow::Result<()> {
         acted > 500 && returned > 500 && followed > 100,
         "too few: {acted} {returned} {followed}"
     );
+    Ok(())
+}
+
+/// A row's click is a click: a frame without the tree ends its drag, not its capture.
+#[test]
+fn a_tree_row_click_survives_a_frame_without_the_tree() -> anyhow::Result<()> {
+    let ctx = WgpuContext::new_blocking(None)?;
+    let mut gui = Gui::new(&ctx, wgpu::TextureFormat::Rgba8Unorm);
+    let mut drag = TreeDrag::default();
+    let mut frame = |gui: &mut Gui, built: bool, events: &[Event]| {
+        gui.begin_frame(events, 400, 300, 0.016);
+        if !built {
+            return false;
+        }
+        drag.begin_frame(gui, true);
+        let mut ui = gui.root();
+        let area = Rect::new(0.0, 0.0, 100.0, 20.0);
+        let r = ui.interact(Id::new("row"), area, Sense::CLICK);
+        let _ = drag.row(&mut ui, 0_u32, &r, true);
+        let _ = drag.finish(&mut ui, |_, _, at| Some(at));
+        r.clicked
+    };
+    let at = Vec2::new(10.0, 10.0);
+    let _ = frame(&mut gui, true, &[]);
+    let _ = frame(&mut gui, true, &[press(at)]);
+    let _ = frame(&mut gui, false, &[]);
+    anyhow::ensure!(frame(&mut gui, true, &[release(at)]));
     Ok(())
 }

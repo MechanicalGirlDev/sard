@@ -17,6 +17,8 @@ impl Gui {
         self.time += dt;
         self.frame += 1;
         self.pressed = [false; 3];
+        // The button came up last frame and nothing took the release.
+        let over = self.released[0] && !self.down[0];
         self.released = [false; 3];
         self.press_claimed = [false; 3];
         for (origin, down) in self.press_origin.iter_mut().zip(self.down) {
@@ -38,6 +40,10 @@ impl Gui {
             self.press_spent = true;
         }
         self.active_seen = false;
+        if over {
+            self.active = None;
+            self.active_widget = None;
+        }
 
         for event in events {
             match event {
@@ -362,6 +368,11 @@ impl Gui {
     /// Keep focus where it is (the focused field refuses to be left).
     pub(crate) fn refuse_tab(&mut self) {
         self.text_input.cancel();
+    }
+
+    /// The number of this frame.
+    pub(crate) fn frame(&self) -> u64 {
+        self.frame
     }
 
     /// Whether a modal or popup covers what is being built.

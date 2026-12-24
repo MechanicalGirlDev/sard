@@ -62,6 +62,8 @@ pub struct TreeDrag<K> {
     rows: Vec<Row<K>>,
     dragging: bool,
     enabled: bool,
+    /// The `Gui` frame that last began this tree.
+    frame: u64,
 }
 
 impl<K> Default for TreeDrag<K> {
@@ -71,6 +73,7 @@ impl<K> Default for TreeDrag<K> {
             rows: Vec::new(),
             dragging: false,
             enabled: false,
+            frame: 0,
         }
     }
 }
@@ -81,6 +84,12 @@ impl<K: Clone + Eq> TreeDrag<K> {
     pub fn begin_frame(&mut self, gui: &mut Gui, enabled: bool) {
         self.rows.clear();
         self.enabled = enabled;
+        // The tree was not there for a frame: the drag is over. The capture is left
+        // alone, so that a click on the row is still a click.
+        if core::mem::replace(&mut self.frame, gui.frame()) + 1 != self.frame {
+            self.source = None;
+            self.dragging = false;
+        }
         let cancel = !enabled
             || gui.key_pressed(Key::Escape)
             || self.source.as_ref().is_some_and(|source| {
