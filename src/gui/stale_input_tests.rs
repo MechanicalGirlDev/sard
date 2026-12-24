@@ -283,18 +283,24 @@ fn a_pending_focus_move_does_not_survive() -> anyhow::Result<()> {
         let mut form = Form::new(&ctx, &[ENTER_ONLY]);
         form.gui.request_focus(Id::new("text"));
         drop(interrupt(&mut form, how, 2, &[]));
-        anyhow::ensure!(!form.gui.has_focus(Id::new("text")), "{how:?}: focus_next");
+        // A focus move may stay, as the place Tab goes on from; a request made as the
+        // window goes does not.
+        anyhow::ensure!(
+            how != Interruption::WindowLost || !form.gui.has_focus(Id::new("text")),
+            "{how:?}: focus_next"
+        );
+        drop(form.frame(&[key(Key::Escape)]));
         // Tab out of the number field towards the text field.
         form.open(0)?;
-        drop(form.frame(&[key(Key::Tab)]));
-        drop(interrupt(&mut form, how, 2, &[]));
-        let later = form.submitted(&[key(Key::Enter)]);
-        if how != Interruption::WindowLost {
-            anyhow::ensure!(
-                !form.gui.has_focus(Id::new("text")) && later.is_empty(),
-                "{how:?}: Tab arrived after all: {later:?}"
-            );
-        }
+        drop(form.frame(&[key(Key::Tab), typed("z"), key(Key::Enter)]));
+        let mut later = interrupt(&mut form, how, 2, &[]);
+        later.extend(form.submitted(&[]));
+        // The Tab counts, what was typed behind it does not.
+        anyhow::ensure!(
+            later.is_empty() && form.text.is_empty() && form.gui.has_focus(Id::new("text")),
+            "{how:?}: {later:?} {:?}",
+            form.text
+        );
     }
     Ok(())
 }
@@ -332,20 +338,23 @@ fn a_drag_does_not_resume_after_an_interruption() -> anyhow::Result<()> {
 fn keys_behind_a_tab_do_not_outlast_where_they_were_pressed() -> anyhow::Result<()> {
     let ctx = WgpuContext::new_blocking(None)?;
     let text = Id::new("text");
-    // The focused field was already unusable when Tab and Enter were pressed.
+    // The destination was unusable when Tab and Enter were pressed.
     for how in [Interruption::Disabled, Interruption::Hidden] {
-        let mut form = Form::new(&ctx, &[ENTER_ONLY]);
+        let mut form = Form::new(&ctx, &[ENTER_ONLY, ENTER_ONLY]);
         form.open(0)?;
         match how {
-            Interruption::Hidden => form.hidden[0] = true,
-            _ => form.enabled[0] = false,
+            Interruption::Hidden => form.hidden[1] = true,
+            _ => form.enabled[1] = false,
         }
-        drop(form.frame(&[]));
         let mut submitted = form.submitted(&[key(Key::Tab), key(Key::Enter)]);
+        form.set_all(true, false);
         for _ in 0..3 {
             submitted.extend(form.submitted(&[]));
         }
-        anyhow::ensure!(submitted.is_empty(), "{how:?}: {submitted:?}");
+        anyhow::ensure!(
+            !submitted.contains(&1) && (how == Interruption::Hidden || submitted.is_empty()),
+            "{how:?}: {submitted:?}"
+        );
     }
     // The application moves the focus before the Enter is acted on.
     let mut form = Form::new(&ctx, &[ENTER_ONLY, ENTER_ONLY]);
@@ -354,18 +363,20 @@ fn keys_behind_a_tab_do_not_outlast_where_they_were_pressed() -> anyhow::Result<
     form.gui.set_focus(Some(text));
     let submitted = form.submitted(&[]);
     anyhow::ensure!(submitted.is_empty(), "set_focus: {submitted:?}");
-    // The field between two Tabs is disabled when the first one arrives.
+    // The field between two Tabs is disabled when the first one arrives: the second
+    // Tab goes on from it.
     let mut form = Form::new(&ctx, &[ENTER_ONLY, ENTER_ONLY]);
     form.open(0)?;
-    drop(form.frame(&[key(Key::Tab), key(Key::Tab), key(Key::Enter)]));
+    drop(form.frame(&[key(Key::Tab), typed("8"), key(Key::Tab), typed("t")]));
     form.enabled[1] = false;
-    let mut submitted = Vec::new();
     for _ in 0..4 {
-        submitted.extend(form.submitted(&[]));
+        drop(form.frame(&[]));
     }
     anyhow::ensure!(
-        submitted.is_empty() && !form.gui.wants_keyboard(),
-        "the second Tab went on: {submitted:?}"
+        form.values == [1.0, 1.0] && form.text == "t",
+        "the second Tab: {:?} {:?}",
+        form.values,
+        form.text
     );
     // Nor do the keys behind it wait for a focus the application asks for next.
     let mut form = Form::new(&ctx, &[ENTER_ONLY, ENTER_ONLY]);
@@ -568,6 +579,395 @@ fn input_of_a_return_frame_arrives(
         );
     }
     Ok(false)
+}
+
+const BOTH: NumberCommit = NumberCommit {
+    on_tab: true,
+    on_blur: true,
+};
+const BLUR: NumberCommit = NumberCommit {
+    on_tab: false,
+    on_blur: true,
+};
+
+#[test]
+fn a_host_that_blinks_disabled_leaves_the_user_where_tab_put_them() -> anyhow::Result<()> {
+    let ctx = WgpuContext::new_blocking(None)?;
+    // Three fields; the host disables all of them for the frame after a commit.
+    for (burst, want) in [(false, [5.0, 7.0, 9.0]), (true, [5.0, 1.0, 9.0])] {
+        let mut form = Form::new(&ctx, &[BOTH, BOTH, BOTH]);
+        form.open(0)?;
+        drop(form.frame(&[typed("5")]));
+        anyhow::ensure!(form.submitted(&[key(Key::Tab)]) == [0]);
+        form.set_all(false, false);
+        // Typed while nothing takes input, it goes nowhere.
+        let during = if burst { vec![typed("7")] } else { vec![] };
+        drop(form.frame(&during));
+        form.set_all(true, false);
+        drop(form.frame(&[]));
+        if !burst {
+            drop(form.frame(&[typed("7")]));
+        }
+        drop(form.frame(&[key(Key::Tab)]));
+        drop(form.frame(&[]));
+        drop(form.frame(&[typed("9")]));
+        drop(form.frame(&[key(Key::Enter)]));
+        anyhow::ensure!(form.values == want, "burst {burst}: {:?}", form.values);
+    }
+    Ok(())
+}
+
+#[test]
+fn tab_to_a_field_disabled_for_a_frame_does_not_pass_it() -> anyhow::Result<()> {
+    let ctx = WgpuContext::new_blocking(None)?;
+    let mut form = Form::new(&ctx, &[BLUR, BLUR, BLUR]);
+    form.open(0)?;
+    form.enabled[1] = false;
+    drop(form.frame(&[key(Key::Tab)]));
+    form.enabled[1] = true;
+    drop(form.frame(&[]));
+    drop(form.frame(&[typed("7"), key(Key::Enter)]));
+    anyhow::ensure!(form.values == [1.0, 7.0, 1.0], "{:?}", form.values);
+    Ok(())
+}
+
+#[test]
+fn the_tab_position_outlasts_a_destination_that_goes_away() -> anyhow::Result<()> {
+    let ctx = WgpuContext::new_blocking(None)?;
+    for hide in [false, true] {
+        let mut form = Form::new(&ctx, &[BLUR, BLUR, BLUR]);
+        form.open(0)?;
+        drop(form.frame(&[key(Key::Tab), typed("5")]));
+        // The destination vanishes, or goes grey for good, as it is reached.
+        if hide {
+            form.hidden[1] = true;
+        } else {
+            form.enabled[1] = false;
+        }
+        for _ in 0..100 {
+            drop(form.frame(&[]));
+        }
+        drop(form.frame(&[key(Key::Tab)]));
+        drop(form.frame(&[]));
+        drop(form.frame(&[typed("7"), key(Key::Enter)]));
+        anyhow::ensure!(
+            form.values == [1.0, 1.0, 7.0],
+            "hide {hide}: {:?}",
+            form.values
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_tab_still_counts_when_the_window_is_lost_behind_it() -> anyhow::Result<()> {
+    let ctx = WgpuContext::new_blocking(None)?;
+    let mut form = Form::new(&ctx, &[BLUR, BLUR, BLUR]);
+    form.open(0)?;
+    drop(form.frame(&[key(Key::Tab), typed("5"), key(Key::Enter)]));
+    drop(form.frame(&[Event::Focused { focused: false }]));
+    drop(form.frame(&[Event::Focused { focused: true }]));
+    drop(form.frame(&[typed("7"), key(Key::Enter)]));
+    anyhow::ensure!(form.values == [1.0, 7.0, 1.0], "{:?}", form.values);
+    Ok(())
+}
+
+#[test]
+fn a_refused_tab_drops_what_was_typed_behind_it() -> anyhow::Result<()> {
+    let ctx = WgpuContext::new_blocking(None)?;
+    let mut form = Form::new(&ctx, &[BOTH, BOTH]);
+    form.open(0)?;
+    drop(form.frame(&[typed("x")]));
+    drop(form.frame(&[key(Key::Tab), typed("7")]));
+    drop(form.frame(&[]));
+    // The draft is still "x": nothing meant for the next field was added to it.
+    drop(form.frame(&[key(Key::Backspace), typed("3"), key(Key::Enter)]));
+    anyhow::ensure!(form.values == [3.0, 1.0], "{:?}", form.values);
+    Ok(())
+}
+
+#[test]
+fn a_window_blink_within_one_frame_is_an_interruption() -> anyhow::Result<()> {
+    let ctx = WgpuContext::new_blocking(None)?;
+    for click in [false, true] {
+        let mut form = Form::new(&ctx, &[BOTH, BOTH]);
+        form.open(0)?;
+        drop(form.frame(&[typed("5")]));
+        drop(form.frame(&[
+            Event::Focused { focused: false },
+            Event::Focused { focused: true },
+        ]));
+        let elsewhere = Vec2::new(390.0, 290.0);
+        let leave = if click {
+            vec![press(elsewhere), release(elsewhere)]
+        } else {
+            vec![key(Key::Tab)]
+        };
+        let mut submitted = form.submitted(&leave);
+        for _ in 0..3 {
+            submitted.extend(form.submitted(&[]));
+        }
+        anyhow::ensure!(
+            submitted.is_empty() && form.values[0] == 1.0,
+            "click {click}: {submitted:?} {:?}",
+            form.values
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn nothing_typed_while_the_window_is_away_is_applied_on_its_own() -> anyhow::Result<()> {
+    let ctx = WgpuContext::new_blocking(None)?;
+    let mut form = Form::new(&ctx, &[BOTH]);
+    form.open(0)?;
+    drop(form.frame(&[Event::Focused { focused: false }]));
+    drop(form.frame(&[typed("5")]));
+    drop(form.frame(&[Event::Focused { focused: true }]));
+    let mut submitted = form.submitted(&[key(Key::Tab)]);
+    for _ in 0..3 {
+        submitted.extend(form.submitted(&[]));
+    }
+    anyhow::ensure!(
+        submitted.is_empty() && form.values[0] == 1.0,
+        "{submitted:?} {:?}",
+        form.values
+    );
+    Ok(())
+}
+
+#[test]
+fn a_tab_with_nowhere_to_go_keeps_nothing_behind_it() -> anyhow::Result<()> {
+    let ctx = WgpuContext::new_blocking(None)?;
+    let mut form = Form::new(&ctx, &[BLUR]);
+    form.open(0)?;
+    // Nothing on screen for the frame the Tab is pressed in.
+    form.set_all(true, true);
+    drop(form.frame(&[key(Key::Tab), typed("7"), key(Key::Enter)]));
+    form.set_all(true, false);
+    for _ in 0..3 {
+        drop(form.frame(&[]));
+    }
+    drop(form.frame(&[key(Key::Enter)]));
+    anyhow::ensure!(form.values[0] == 1.0, "{:?}", form.values);
+    Ok(())
+}
+
+#[test]
+fn typing_at_a_disabled_draft_does_not_make_it_an_entry() -> anyhow::Result<()> {
+    let ctx = WgpuContext::new_blocking(None)?;
+    let mut form = Form::new(&ctx, &[ENTER_ONLY]);
+    form.open(0)?;
+    form.enabled[0] = false;
+    drop(form.frame(&[typed("5")]));
+    // The host moved the value meanwhile: the draft still shows the old one.
+    form.values[0] = 2.0;
+    form.enabled[0] = true;
+    drop(form.frame(&[]));
+    drop(form.frame(&[key(Key::Enter)]));
+    anyhow::ensure!(form.values[0] == 2.0, "{:?}", form.values);
+    Ok(())
+}
+
+#[test]
+fn focusing_the_field_already_focused_keeps_what_is_on_its_way() -> anyhow::Result<()> {
+    let ctx = WgpuContext::new_blocking(None)?;
+    let mut gui = Gui::new(&ctx, wgpu::TextureFormat::Rgba8Unorm);
+    let (a, b) = (Id::new("a"), Id::new("b"));
+    let mut texts = [String::new(), String::new()];
+    let frame = |gui: &mut Gui, texts: &mut [String; 2], keep: bool, events: &[Event]| {
+        gui.begin_frame(events, 400, 300, 0.016);
+        if keep {
+            gui.set_focus(Some(b));
+        }
+        let mut ui = gui.root();
+        for (id, text) in [a, b].into_iter().zip(texts) {
+            let _ = ui.text_input_sized(id, text, Vec2::new(80.0, 22.0));
+        }
+    };
+    frame(&mut gui, &mut texts, false, &[]);
+    gui.set_focus(Some(a));
+    frame(&mut gui, &mut texts, false, &[key(Key::Tab), typed("z")]);
+    frame(&mut gui, &mut texts, true, &[]);
+    anyhow::ensure!(texts == [String::new(), "z".to_owned()], "{texts:?}");
+    Ok(())
+}
+
+#[test]
+fn a_focus_request_made_in_the_background_is_kept() -> anyhow::Result<()> {
+    let ctx = WgpuContext::new_blocking(None)?;
+    let mut form = Form::new(&ctx, &[ENTER_ONLY]);
+    drop(form.frame(&[Event::Focused { focused: false }]));
+    form.gui.request_focus(Id::new("text"));
+    drop(form.frame(&[]));
+    drop(form.frame(&[Event::Focused { focused: true }]));
+    drop(form.frame(&[typed("z")]));
+    anyhow::ensure!(form.text == "z", "{:?}", form.text);
+    Ok(())
+}
+
+#[test]
+fn bookkeeping_for_fields_long_gone_is_dropped() -> anyhow::Result<()> {
+    let ctx = WgpuContext::new_blocking(None)?;
+    let mut gui = Gui::new(&ctx, wgpu::TextureFormat::Rgba8Unorm);
+    let mut value = 0.0;
+    for n in 0..500_u64 {
+        gui.begin_frame(&[], 400, 300, 0.016);
+        let mut ui = gui.root();
+        ui.set_next_id(("n", n));
+        let _ = ui.drag_value_edit(&mut value, 0.1, Range::new(0.0, 1.0), 1);
+    }
+    let kept = gui.fields_kept();
+    anyhow::ensure!(kept < 200, "{kept}");
+    Ok(())
+}
+
+/// A known gap, kept visible: the second Tab of one frame is acted on a frame later,
+/// against what is on screen then, so a field hidden meanwhile is passed over and the
+/// value behind it lands one field further on.
+#[test]
+#[ignore = "needs input tagged with its field as it arrives"]
+fn a_field_hidden_while_a_burst_is_acted_on_is_not_passed_over() -> anyhow::Result<()> {
+    let ctx = WgpuContext::new_blocking(None)?;
+    let mut form = Form::new(&ctx, &[BLUR, BLUR, BLUR]);
+    form.open(0)?;
+    drop(form.frame(&[key(Key::Tab), key(Key::Tab), typed("7"), key(Key::Enter)]));
+    form.hidden[2] = true;
+    for _ in 0..4 {
+        drop(form.frame(&[]));
+    }
+    anyhow::ensure!(
+        form.values == [1.0, 1.0, 1.0] && form.text.is_empty(),
+        "{:?} {:?}",
+        form.values,
+        form.text
+    );
+    Ok(())
+}
+
+/// The user's side of it: Tab goes to the next field on screen, and what is typed then
+/// is meant for that one. Each field has a digit of its own; a field may only ever
+/// hold its own.
+#[test]
+fn a_typed_value_never_lands_in_another_field() -> anyhow::Result<()> {
+    const FIELDS: usize = 3;
+    let ctx = WgpuContext::new_blocking(None)?;
+    let mut random = Random(0xd1b5_4a32_d192_ed03);
+    let (mut arrived, mut commits) = (0_usize, 0_usize);
+    for run in 0..400 {
+        let commit = [ENTER_ONLY, BLUR, BOTH][usize::try_from(run % 3).unwrap_or(0)];
+        let mut form = Form::new(&ctx, &[commit, commit]);
+        form.values = vec![0.0; 2];
+        let text = form.center(2)?;
+        drop(form.frame(&[]));
+        // Where the user believes they are; `None` until they click the text field.
+        let mut user: Option<usize> = None;
+        let mut typed_here = false;
+        let mut focused = true;
+        let mut script = Vec::new();
+        let mut disabled_for = [0_u8; FIELDS];
+        // Tabs not yet acted on: one is a frame.
+        let mut queued = 0_u64;
+        for frame in 0..60 {
+            // Blinks only: a field off for long is skipped by Tab, which is another
+            // test's business.
+            for i in 0..FIELDS {
+                if disabled_for[i] > 0 {
+                    disabled_for[i] -= 1;
+                } else if random.one_in(10) {
+                    disabled_for[i] = 1 + u8::from(random.one_in(3));
+                }
+                form.enabled[i] = disabled_for[i] == 0;
+                form.hidden[i] = queued <= 1 && random.one_in(14);
+            }
+            queued = queued.saturating_sub(1);
+            let calm = form.enabled.iter().all(|e| *e) && form.hidden.iter().all(|h| !h);
+            let mut events = Vec::new();
+            if !focused {
+                if random.one_in(2) {
+                    events.push(Event::Focused { focused: true });
+                    focused = true;
+                }
+            } else if random.one_in(25) {
+                events.push(Event::Focused { focused: false });
+                if random.one_in(2) {
+                    events.push(Event::Focused { focused: true });
+                } else {
+                    focused = false;
+                }
+            }
+            if focused && user.is_none() {
+                if calm && random.one_in(2) {
+                    events.extend([press(text), release(text)]);
+                    user = Some(2);
+                    typed_here = false;
+                }
+            } else if focused {
+                // One Tab a frame when something is hidden: which fields a burst
+                // passes depends on what is on screen later.
+                let mut tabs = 0;
+                for _ in 0..=random.below(3) {
+                    let Some(at) = user else { break };
+                    match random.below(8) {
+                        0..=2 if calm || tabs == 0 => {
+                            let next = (1..=FIELDS)
+                                .map(|step| (at + step) % FIELDS)
+                                .find(|i| !form.hidden[*i]);
+                            user = next;
+                            tabs += 1;
+                            typed_here = false;
+                            events.push(key(Key::Tab));
+                            arrived += 1;
+                        }
+                        3..=5 if !typed_here => {
+                            events.push(typed(["1", "2", "3"][at]));
+                            typed_here = true;
+                        }
+                        6 => {
+                            events.push(key(Key::Enter));
+                            user = None;
+                        }
+                        _ => break,
+                    }
+                }
+                queued += tabs;
+            }
+            script.push(format!(
+                "{frame}: enabled {:?} hidden {:?} user {user:?} {:?}",
+                form.enabled,
+                form.hidden,
+                events
+                    .iter()
+                    .map(|e| match e {
+                        Event::KeyPress { key, .. } => format!("{key:?}"),
+                        Event::Text { text } => format!("'{text}'"),
+                        Event::Focused { focused } => format!("window {focused}"),
+                        _ => "mouse".to_owned(),
+                    })
+                    .collect::<Vec<_>>()
+            ));
+            let before = form.values.clone();
+            drop(form.frame(&events));
+            commits += usize::from(before != form.values);
+            let own = |shown: &str, digit: char| {
+                shown.chars().all(|c| c == digit || c == '0' || c == '.')
+            };
+            anyhow::ensure!(
+                own(&form.values[0].to_string(), '1')
+                    && own(&form.values[1].to_string(), '2')
+                    && form.text.chars().all(|c| c == '3'),
+                "run {run} {commit:?}: {:?} {:?}\n{}",
+                form.values,
+                form.text,
+                script[script.len().saturating_sub(24)..].join("\n")
+            );
+        }
+    }
+    anyhow::ensure!(
+        arrived > 1000 && commits > 200,
+        "too few: {arrived} {commits}"
+    );
+    Ok(())
 }
 
 /// xorshift64.

@@ -114,8 +114,8 @@ impl Ui<'_> {
         // that just took input keeps its draft meanwhile.
         let enabled = self.enabled();
         let (was_enabled, was_drawn, missed) = self.gui().field_drawn(edit_id, enabled);
-        self.gui().field_built(edit_id, enabled);
-        let interrupted = !enabled || missed || self.gui().window_away();
+        let usable = self.gui().field_usable(edit_id, enabled);
+        let interrupted = !enabled || missed || self.gui().window_lost();
         // Disabled too long, or away so long that leaving it would now commit: what
         // was typed must never be applied later. A draft that only Enter commits may
         // be left and come back to.
@@ -124,13 +124,11 @@ impl Ui<'_> {
         } else {
             !was_enabled
         };
-        if stale && self.gui().string(edit_id).is_some() {
+        // The focus stays: it is the place the next Tab goes on from.
+        if stale {
             self.gui().set_string(edit_id, None);
-            if self.gui().has_focus(edit_id) {
-                self.gui().move_focus(None);
-            }
         }
-        if enabled && self.gui().tab_arrived(edit_id) && self.gui().string(edit_id).is_none() {
+        if usable && self.gui().tab_arrived(edit_id) && self.gui().string(edit_id).is_none() {
             self.begin_number_edit(edit_id, state_id, *value, decimals);
         }
         if let Some(mut buf) = self.gui().string(edit_id).cloned() {
@@ -138,7 +136,7 @@ impl Ui<'_> {
             let focused = self.gui().has_focus(edit_id);
             let state = self.gui().scalar(state_id);
             // Typing the shown text again changes nothing on screen but is still an entry.
-            let retyped = focused && self.gui().entering_text();
+            let retyped = focused && self.enabled() && self.gui().entering_text();
             let edited = t.changed || retyped || state >= EDITED;
             // What an interruption went through is left for a new Enter to apply.
             let mut held = state >= HELD || edited && interrupted;
@@ -153,10 +151,6 @@ impl Ui<'_> {
             let mut rejected = None;
             let mut blurred = false;
             let paused = !self.enabled();
-            // Tab still starts from the disabled field that has the focus.
-            if paused && focused {
-                self.gui().tab_stop(edit_id, t.response.rect);
-            }
             if self.gui().key_pressed(Key::Escape) {
                 close = Some(false);
             } else if paused {
@@ -232,8 +226,8 @@ impl Ui<'_> {
         }
         let r = self.allocate_response(size, Sense::DRAG, id);
         let enabled = self.enabled();
-        if enabled {
-            self.gui().tab_stop(edit_id, r.rect);
+        if usable {
+            self.gui().tab_stop(edit_id, r.rect, enabled);
         }
         if r.pressed {
             self.gui().set_scalar(id.with("start_value"), *value);
@@ -257,7 +251,7 @@ impl Ui<'_> {
             if let Some(dragged) = preview {
                 self.begin_number_edit(edit_id, state_id, dragged, decimals);
                 self.gui().set_scalar(state_id, HELD);
-                self.gui().request_focus(edit_id);
+                self.gui().claim_focus(edit_id);
             }
         }
         let measured = self
@@ -265,7 +259,7 @@ impl Ui<'_> {
             .measure_styled(&text, style.font_size, TextStyle::MONO);
         if enabled && r.double_clicked {
             self.begin_number_edit(edit_id, state_id, *value, decimals);
-            self.gui().request_focus(edit_id);
+            self.gui().claim_focus(edit_id);
             self.gui().clear_active();
         }
         let p = &style.palette;

@@ -65,9 +65,26 @@ impl TextInput {
         }
     }
 
-    /// Forget the input that a frame after its own would act on.
-    pub(super) fn drop_waiting(&mut self) {
-        self.drop_carried();
+    /// Forget the values waiting behind a Tab. The Tabs stay: the focus still goes
+    /// where the user sent it.
+    pub(super) fn drop_deferred_values(&mut self) {
+        self.deferred.retain(|event| tab_direction(event).is_some());
+    }
+
+    /// [`Self::drop_carried`], keeping its Tab.
+    pub(super) fn drop_carried_values(&mut self) {
+        let carried = core::mem::take(&mut self.carried);
+        let tabs: Vec<Event> = self
+            .events
+            .drain(..carried)
+            .filter(|event| tab_direction(event).is_some())
+            .collect();
+        self.carried = tabs.len();
+        drop(self.events.splice(..0, tabs));
+    }
+
+    /// Forget what was typed behind this frame's Tab.
+    pub(super) fn drop_deferred(&mut self) {
         self.deferred.clear();
     }
 
@@ -223,4 +240,29 @@ fn replace(chars: &mut Vec<char>, state: &mut TextEdit, text: &str) {
     let cursor = selected.start + inserted.len();
     drop(chars.splice(selected, inserted));
     state.move_to(cursor, false);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Event, Key, TextInput};
+    use crate::window::event::Modifiers;
+
+    fn text(text: &str) -> Event {
+        Event::Text { text: text.into() }
+    }
+
+    #[test]
+    fn carried_input_is_dropped_once() {
+        let mut input = TextInput::default();
+        let tab = Event::KeyPress {
+            key: Key::Tab,
+            modifiers: Modifiers::default(),
+            handled: false,
+        };
+        input.update(&[tab, text("a")]);
+        input.update(&[text("b")]);
+        input.drop_carried();
+        input.drop_carried();
+        assert!(matches!(input.events.as_slice(), [Event::Text { text }] if text == "b"));
+    }
 }
