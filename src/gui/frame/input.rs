@@ -11,6 +11,7 @@ impl Gui {
         let mut events = events.to_vec();
         self.begin_ime(&mut events);
         let events = events.as_slice();
+        self.expire_pending_input(events);
         self.text_input.update(events);
         self.size = Vec2::new(width.max(1) as f32, height.max(1) as f32);
         self.dt = dt;
@@ -129,6 +130,7 @@ impl Gui {
 
         if let Some(id) = self.focus_next.take() {
             self.focus = Some(id);
+            self.arrived = Some(id);
         }
         if self.pressed[0] {
             // A press anywhere defocuses; the field under the pointer re-claims focus.
@@ -179,33 +181,87 @@ impl Gui {
             if let Some(next) = next.filter(|next| self.focus != Some(*next)) {
                 self.focus = Some(next);
                 self.tab_arrived = Some(next);
+                self.arrived = Some(next);
             }
         }
         self.tab_pending = self.text_input.tab();
     }
 
+    /// Before this frame's input: drop what was waiting for a window or a field that
+    /// has since gone away. Judged against the frame just built.
+    fn expire_pending_input(&mut self, events: &[Event]) {
+        let mut lost = false;
+        for event in events {
+            if let Event::Focused { focused } = event {
+                lost |= !focused;
+                self.window_away = !focused;
+            }
+        }
+        lost |= self.window_away;
+        let frame = self.frame;
+        let gone = |id: &Id| {
+            self.fields_live
+                .get(id)
+                .is_some_and(|&built| built != frame)
+        };
+        if self.arrived.is_some() && self.arrived == self.focus {
+            if self.focus.as_ref().is_some_and(gone) {
+                self.focus = None;
+                self.text_input.drop_waiting();
+            }
+        } else if self.focus.as_ref().is_some_and(gone) {
+            self.text_input.drop_waiting();
+        }
+        self.arrived = None;
+        if lost {
+            self.focus_next = None;
+            self.tab_pending = None;
+            self.text_input.drop_waiting();
+        }
+    }
+
+    /// An input field is being built. A disabled one takes nothing that was on its
+    /// way to it: neither the focus just moved there nor the input behind it.
+    pub(crate) fn field_built(&mut self, id: Id, enabled: bool) {
+        if enabled {
+            let _ = self.fields_live.insert(id, self.frame);
+            return;
+        }
+        let _ = self.fields_live.entry(id).or_insert(0);
+        if self.focus == Some(id) && self.arrived == Some(id) {
+            self.focus = None;
+            self.arrived = None;
+            self.tab_pending = None;
+            self.text_input.drop_waiting();
+        }
+    }
+
+    /// Whether the window is in the background, for any part of this frame.
+    pub(crate) fn window_away(&self) -> bool {
+        self.window_away
+    }
+
     /// Note that the number field `id` is drawn this frame, taking input or not. Returns
     /// whether it had taken input, and whether it had been drawn, last frame or within
-    /// [`DRAFT_GRACE`]: judged before this frame counts, so that coming back does not
-    /// look like never having left.
-    pub(crate) fn field_drawn(&mut self, id: Id, enabled: bool) -> (bool, bool) {
+    /// [`DRAFT_GRACE`]; and whether it missed any frame since it was last drawn. Judged
+    /// before this frame counts, so that coming back does not look like never having
+    /// left.
+    pub(crate) fn field_drawn(&mut self, id: Id, enabled: bool) -> (bool, bool, bool) {
         let (frame, time) = (self.frame, self.time);
         let recent = |seen: Option<&(u64, f32)>| {
             seen.is_some_and(|&(f, t)| frame - f <= 1 || time - t <= DRAFT_GRACE)
         };
         let was_enabled = recent(self.fields_enabled.get(&id));
         let was_drawn = recent(self.fields_drawn.get(&id));
+        let missed = self
+            .fields_drawn
+            .get(&id)
+            .is_some_and(|&(f, _)| frame - f > 1);
         let _ = self.fields_drawn.insert(id, (frame, time));
         if enabled {
             let _ = self.fields_enabled.insert(id, (frame, time));
         }
-        (was_enabled, was_drawn)
-    }
-
-    /// Hand this frame's typing to the next one, for a field that cannot take it yet.
-    pub(crate) fn defer_input(&mut self) {
-        self.tab_pending = None;
-        self.text_input.defer();
+        (was_enabled, was_drawn, missed)
     }
 
     /// Whether characters are being entered this frame, deferred ones included.

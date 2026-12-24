@@ -81,6 +81,12 @@ pub struct Gui {
     tab_stops_prev: Vec<Id>,
     /// Tab (`false`) or Shift+Tab (`true`) pressed this frame and not yet refused.
     tab_pending: Option<bool>,
+    /// Focus that a pending move (Tab or `request_focus`) delivered this frame.
+    arrived: Option<Id>,
+    /// Input fields seen so far, with the last frame each was built enabled.
+    fields_live: HashMap<Id, u64>,
+    /// The window lost keyboard focus this frame or has not had it back.
+    window_away: bool,
     /// The field that received focus from Tab this frame.
     tab_arrived: Option<Id>,
     hover_since: Option<(Id, f32)>,
@@ -154,6 +160,9 @@ impl Gui {
             tab_stops: Vec::new(),
             tab_stops_prev: Vec::new(),
             tab_pending: None,
+            arrived: None,
+            fields_live: HashMap::new(),
+            window_away: false,
             tab_arrived: None,
             hover_since: None,
             tooltip: None,

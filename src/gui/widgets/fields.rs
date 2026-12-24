@@ -40,6 +40,7 @@ impl Ui<'_> {
         let scroll_id = id.with("scroll-x");
         let text_x = inner.min.x - self.gui().scalar(scroll_id);
         let enabled = self.enabled();
+        self.gui().field_built(id, enabled);
         if enabled {
             self.gui().tab_stop(id, r.rect);
             if self.gui().tab_arrived(id) {

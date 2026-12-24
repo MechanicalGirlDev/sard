@@ -26,6 +26,8 @@ impl TextEdit {
 #[derive(Default)]
 pub(super) struct TextInput {
     events: Vec<Event>,
+    /// How many of `events` were carried over from the previous frame.
+    carried: usize,
     /// Events typed after a Tab: they belong to the field it moves to.
     deferred: Vec<Event>,
     // Keep ownership alive so other Linux applications can request copied text.
@@ -42,6 +44,7 @@ impl TextInput {
         {
             self.deferred.clear();
         }
+        self.carried = self.deferred.len();
         self.events.append(&mut self.deferred);
         self.events.extend(
             events
@@ -58,14 +61,14 @@ impl TextInput {
         );
         if let Some(at) = self.events.iter().position(|e| tab_direction(e).is_some()) {
             self.deferred = self.events.split_off(at + 1);
+            self.carried = self.carried.min(self.events.len());
         }
     }
 
-    /// Move this frame's events ahead of those already waiting for the next one.
-    pub(super) fn defer(&mut self) {
-        let waiting = core::mem::take(&mut self.deferred);
-        self.deferred.append(&mut self.events);
-        self.deferred.extend(waiting);
+    /// Forget the input that a frame after its own would act on.
+    pub(super) fn drop_waiting(&mut self) {
+        drop(self.events.drain(..core::mem::take(&mut self.carried)));
+        self.deferred.clear();
     }
 
     pub(super) fn has_text(&self) -> bool {

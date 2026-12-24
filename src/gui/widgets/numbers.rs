@@ -79,6 +79,10 @@ impl Ui<'_> {
     /// Drag a number, or double-click / Tab to it to type a new one over the selected
     /// text. Enter commits, Escape returns to the value, and by default so does losing
     /// focus; Tab moves on without committing. See [`Self::drag_value_edit_with`].
+    ///
+    /// Input never waits for a field. What is pressed while it is disabled, not drawn or
+    /// in a background window is gone, and a draft that went through any of these is
+    /// applied by a new Enter only.
     pub fn drag_value_edit(
         &mut self,
         value: &mut f32,
@@ -107,9 +111,11 @@ impl Ui<'_> {
         let before = *value;
         let size = self.resolve_size(Vec2::new(80.0, style.control_height));
         // A host may disable its fields for a moment while it applies an edit. A field
-        // that just took input stays in the Tab order and keeps its draft meanwhile.
+        // that just took input keeps its draft meanwhile.
         let enabled = self.enabled();
-        let (was_enabled, was_drawn) = self.gui().field_drawn(edit_id, enabled);
+        let (was_enabled, was_drawn, missed) = self.gui().field_drawn(edit_id, enabled);
+        self.gui().field_built(edit_id, enabled);
+        let interrupted = !enabled || missed || self.gui().window_away();
         // Disabled too long, or away so long that leaving it would now commit: what
         // was typed must never be applied later. A draft that only Enter commits may
         // be left and come back to.
@@ -124,8 +130,7 @@ impl Ui<'_> {
                 self.gui().set_focus(None);
             }
         }
-        let recent = enabled || was_enabled;
-        if recent && self.gui().tab_arrived(edit_id) && self.gui().string(edit_id).is_none() {
+        if enabled && self.gui().tab_arrived(edit_id) && self.gui().string(edit_id).is_none() {
             self.begin_number_edit(edit_id, state_id, *value, decimals);
         }
         if let Some(mut buf) = self.gui().string(edit_id).cloned() {
@@ -135,7 +140,8 @@ impl Ui<'_> {
             // Typing the shown text again changes nothing on screen but is still an entry.
             let retyped = focused && self.gui().entering_text();
             let edited = t.changed || retyped || state >= EDITED;
-            let mut held = state >= HELD;
+            // What an interruption went through is left for a new Enter to apply.
+            let mut held = state >= HELD || edited && interrupted;
             let parsed = match buf.trim().parse::<f32>() {
                 Ok(v) if v.is_finite() => Ok(v),
                 Ok(_) => Err(NumberReject::NotFinite),
@@ -147,16 +153,14 @@ impl Ui<'_> {
             let mut rejected = None;
             let mut blurred = false;
             let paused = !self.enabled();
-            if paused {
+            // Tab still starts from the disabled field that has the focus.
+            if paused && focused {
                 self.gui().tab_stop(edit_id, t.response.rect);
             }
             if self.gui().key_pressed(Key::Escape) {
                 close = Some(false);
             } else if paused {
-                // `text_field` took nothing in; the typing waits until it can.
-                if self.gui().has_focus(edit_id) {
-                    self.gui().defer_input();
-                }
+                // `text_field` took nothing in, and nothing is kept for later.
             } else if t.submitted {
                 match parsed {
                     Ok(_) => {
@@ -171,7 +175,7 @@ impl Ui<'_> {
                 } else if let Err(reason) = parsed {
                     rejected = Some(reason);
                     self.gui().refuse_tab();
-                } else if commit.on_tab {
+                } else if commit.on_tab && !held {
                     submitted = true;
                     close = Some(true);
                 } else {
@@ -222,8 +226,12 @@ impl Ui<'_> {
         }
         let r = self.allocate_response(size, Sense::DRAG, id);
         let enabled = self.enabled();
-        if recent {
+        if enabled {
             self.gui().tab_stop(edit_id, r.rect);
+        }
+        // A drag does not go on through a spell in which the field could not be used.
+        if interrupted && self.gui().is_active(id) {
+            self.gui().clear_active();
         }
         if r.pressed {
             self.gui().set_scalar(id.with("start_value"), *value);

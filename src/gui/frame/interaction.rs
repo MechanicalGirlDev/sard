@@ -88,6 +88,10 @@ impl Gui {
 
     /// Focus `id` now.
     pub fn set_focus(&mut self, id: Option<Id>) {
+        if self.focus != id {
+            // Input carried over from an earlier frame was for the field being left.
+            self.text_input.drop_waiting();
+        }
         self.focus = id;
     }
 
