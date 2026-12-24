@@ -313,11 +313,9 @@ fn an_interrupted_draft_is_applied_by_enter_alone() -> anyhow::Result<()> {
         Interruption::Modal,
         Interruption::Popup,
     ] {
-        for on_tab in [false, true] {
-            let commit = NumberCommit {
-                on_tab,
-                on_blur: true,
-            };
+        // A field that leaving commits is handed over instead: see
+        // `an_interrupted_draft_that_is_left_is_handed_over_as_a_blur`.
+        for commit in [ENTER_ONLY, BLUR_ONLY_WITH_ENTER_TAB] {
             for leave in [vec![press(Vec2::new(380.0, 280.0))], vec![key(Key::Tab)]] {
                 let mut form = Form::new(&ctx, &[commit, commit]);
                 form.open(0)?;
@@ -330,7 +328,7 @@ fn an_interrupted_draft_is_applied_by_enter_alone() -> anyhow::Result<()> {
                 }
                 anyhow::ensure!(
                     submitted.is_empty() && form.values[0] == 1.0,
-                    "{how:?} on_tab {on_tab} {leave:?}: {submitted:?} {:?}",
+                    "{how:?} {commit:?} {leave:?}: {submitted:?} {:?}",
                     form.values
                 );
             }
@@ -763,7 +761,7 @@ fn a_refused_tab_drops_what_was_typed_behind_it() -> anyhow::Result<()> {
 fn a_window_blink_within_one_frame_is_an_interruption() -> anyhow::Result<()> {
     let ctx = WgpuContext::new_blocking(None)?;
     for click in [false, true] {
-        let mut form = Form::new(&ctx, &[BOTH, BOTH]);
+        let mut form = Form::new(&ctx, &[BLUR_ONLY_WITH_ENTER_TAB, BOTH]);
         form.open(0)?;
         drop(form.frame(&[typed("5")]));
         drop(form.frame(&[
@@ -792,7 +790,7 @@ fn a_window_blink_within_one_frame_is_an_interruption() -> anyhow::Result<()> {
 #[test]
 fn nothing_typed_while_the_window_is_away_is_applied_on_its_own() -> anyhow::Result<()> {
     let ctx = WgpuContext::new_blocking(None)?;
-    let mut form = Form::new(&ctx, &[BOTH]);
+    let mut form = Form::new(&ctx, &[BLUR_ONLY_WITH_ENTER_TAB]);
     form.open(0)?;
     drop(form.frame(&[Event::Focused { focused: false }]));
     drop(form.frame(&[typed("5")]));
@@ -1050,8 +1048,12 @@ fn a_covering_layer_takes_what_its_opening_frame_holds() -> anyhow::Result<()> {
             }
             drop(form.frame(&[key(Key::Tab), typed("7"), key(Key::Enter)]));
             drop(form.frame(&[]));
+            // A modal takes the focus, and the popup's Tab leaves: a field that leaving
+            // commits is handed over.
+            let left = commit.on_blur && (modal || commit.on_tab);
+            let below = if left { 5.0 } else { 1.0 };
             anyhow::ensure!(
-                form.top_submitted && form.top_value == 7.0 && form.values[0] == 1.0,
+                form.top_submitted && form.top_value == 7.0 && form.values[0] == below,
                 "modal {modal} {commit:?}: {} {} {:?}",
                 form.top_submitted,
                 form.top_value,
@@ -1066,7 +1068,7 @@ fn a_covering_layer_takes_what_its_opening_frame_holds() -> anyhow::Result<()> {
                 submitted.extend(form.submitted(&[]));
             }
             anyhow::ensure!(
-                submitted.is_empty() && form.values[0] == 1.0,
+                submitted.is_empty() && form.values[0] == below,
                 "closing, modal {modal} {commit:?}: {submitted:?} {:?}",
                 form.values
             );
@@ -1271,6 +1273,8 @@ fn random_sequences_submit_only_from_a_current_enter() -> anyhow::Result<()> {
         let mut behind_tab = false;
         // Whether the field's draft may still be applied by leaving it.
         let mut fresh = [false; FIELDS];
+        // Whether text was entered that no report has handed over yet.
+        let mut pending = [false; FIELDS];
         let mut script = Vec::new();
         // Whether the button went down since the field's last interruption.
         let mut pressed_since = [false; FIELDS];
@@ -1380,6 +1384,7 @@ fn random_sequences_submit_only_from_a_current_enter() -> anyhow::Result<()> {
                 } else if text {
                     fresh[i] = true;
                 }
+                pending[i] |= text;
                 let Some(response) = &responses[i] else {
                     continue;
                 };
@@ -1397,13 +1402,15 @@ fn random_sequences_submit_only_from_a_current_enter() -> anyhow::Result<()> {
                 seen += 1;
                 let on_tab = i == 0 && number.on_tab && tab.is_some();
                 let allowed = form.enabled[i]
-                    && !covered
-                    && focused_window
                     && if response.blurred {
-                        fresh[i]
+                        // Leaving hands a draft over, interrupted or not, once.
+                        number.on_blur && core::mem::take(&mut pending[i])
                     } else {
-                        enter || behind_tab || (on_tab && fresh[i])
+                        !covered && focused_window && (enter || behind_tab || (on_tab && fresh[i]))
                     };
+                if !response.blurred {
+                    pending[i] = false;
+                }
                 anyhow::ensure!(
                     allowed,
                     "run {run} field {i} {number:?} blurred {}:\n{}",
@@ -1417,5 +1424,114 @@ fn random_sequences_submit_only_from_a_current_enter() -> anyhow::Result<()> {
     }
     anyhow::ensure!(drags > 50, "hardly any drag was tried: {drags}");
     anyhow::ensure!(seen > 100, "the sequences hardly ever submit: {seen}");
+    Ok(())
+}
+
+const BLUR_ONLY_WITH_ENTER_TAB: NumberCommit = NumberCommit {
+    on_tab: true,
+    on_blur: false,
+};
+
+/// Every report a number field makes: `(field, value, blurred)`.
+fn reports(form: &mut Form, events: &[Event]) -> Vec<(usize, f32, bool)> {
+    let responses = form.frame(events);
+    let fields = form.values.len();
+    responses
+        .iter()
+        .take(fields)
+        .enumerate()
+        .filter_map(|(i, r)| {
+            r.as_ref()
+                .filter(|r| r.submitted)
+                .map(|r| (i, form.values[i], r.blurred))
+        })
+        .collect()
+}
+
+/// A host waits for a draft to be gone before it saves or closes: once the user or the
+/// host leaves an interrupted draft that leaving would commit, it is handed over, as
+/// unconfirmed and once.
+#[test]
+fn an_interrupted_draft_that_is_left_is_handed_over_as_a_blur() -> anyhow::Result<()> {
+    let ctx = WgpuContext::new_blocking(None)?;
+    let blur_no_tab = NumberCommit {
+        on_tab: false,
+        on_blur: true,
+    };
+    for commit in [BOTH, BLUR, blur_no_tab] {
+        for how in [
+            Interruption::WindowLost,
+            Interruption::Disabled,
+            Interruption::Hidden,
+            Interruption::Modal,
+            Interruption::Popup,
+        ] {
+            for leave in ["host", "click"] {
+                let mut form = Form::new(&ctx, &[commit]);
+                form.open(0)?;
+                drop(form.frame(&[typed("5")]));
+                let mut first = Vec::new();
+                match how {
+                    Interruption::Disabled => form.set_all(false, false),
+                    Interruption::Hidden => form.set_all(true, true),
+                    Interruption::WindowLost => first.push(Event::Focused { focused: false }),
+                    Interruption::Modal => form.set_modal(true),
+                    Interruption::Popup => {
+                        form.popup = true;
+                        form.gui.set_open(Id::new("popup"), true);
+                    }
+                }
+                let mut seen = reports(&mut form, &first);
+                form.set_all(true, false);
+                form.set_modal(false);
+                form.popup = false;
+                if how == Interruption::WindowLost {
+                    seen.extend(reports(&mut form, &[Event::Focused { focused: true }]));
+                }
+                seen.extend(reports(&mut form, &[]));
+                if leave == "host" {
+                    form.gui.set_focus(None);
+                } else {
+                    let away = Vec2::new(390.0, 290.0);
+                    seen.extend(reports(&mut form, &[press(away)]));
+                    seen.extend(reports(&mut form, &[release(away)]));
+                }
+                for _ in 0..4 {
+                    seen.extend(reports(&mut form, &[]));
+                }
+                anyhow::ensure!(
+                    seen == [(0, 5.0, true)] && form.gui.string(form.ids[0].with("edit")).is_none(),
+                    "{commit:?} {how:?} {leave}: {seen:?}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+/// An Enter or a Tab from before an interruption never commits as itself.
+#[test]
+fn a_tab_from_before_an_interruption_is_not_a_confirmation() -> anyhow::Result<()> {
+    let ctx = WgpuContext::new_blocking(None)?;
+    for commit in [BOTH, BLUR_ONLY_WITH_ENTER_TAB] {
+        let mut form = Form::new(&ctx, &[commit, commit]);
+        form.open(0)?;
+        drop(form.frame(&[typed("5")]));
+        let mut seen = reports(
+            &mut form,
+            &[key(Key::Tab), Event::Focused { focused: false }],
+        );
+        seen.extend(reports(&mut form, &[]));
+        seen.extend(reports(&mut form, &[Event::Focused { focused: true }]));
+        for _ in 0..3 {
+            seen.extend(reports(&mut form, &[]));
+        }
+        let want: &[(usize, f32, bool)] = if commit.on_blur {
+            &[(0, 5.0, true)]
+        } else {
+            &[]
+        };
+        anyhow::ensure!(seen == want, "{commit:?}: {seen:?}");
+    }
     Ok(())
 }

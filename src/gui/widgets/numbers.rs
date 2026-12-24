@@ -144,8 +144,10 @@ impl Ui<'_> {
             let retyped =
                 focused && self.enabled() && !blocked && self.gui().entering_text(edit_id);
             let edited = t.changed || retyped || state >= EDITED;
-            // What an interruption went through is left for a new Enter to apply.
-            let mut held = state >= HELD || edited && interrupted;
+            // What an interruption went through is left for a new Enter to apply, unless
+            // leaving the field commits anyway: then it is handed over as any blur, so
+            // that a host waiting for the draft to end is told, and told once.
+            let mut held = state >= HELD || edited && interrupted && !commit.on_blur;
             let parsed = match buf.trim().parse::<f32>() {
                 Ok(v) if v.is_finite() => Ok(v),
                 Ok(_) => Err(NumberReject::NotFinite),
@@ -175,10 +177,10 @@ impl Ui<'_> {
                 } else if let Err(reason) = parsed {
                     rejected = Some(reason);
                     self.gui().refuse_tab();
-                } else if commit.on_tab && !held {
+                } else if commit.on_tab && !held && !interrupted {
                     submitted = true;
                     close = Some(true);
-                } else {
+                } else if !commit.on_tab || held {
                     held = true;
                 }
             } else if !focused {
