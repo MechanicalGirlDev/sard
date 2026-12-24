@@ -65,6 +65,7 @@ impl Gui {
         if self.modal != Some(id) {
             self.focus = None;
             self.focus_next = None;
+            self.text_input.cancel();
             self.active = None;
             self.open.clear();
             self.modal_rect = None;

@@ -2,7 +2,7 @@
 
 use glam::Vec2;
 
-use super::{Gui, Id, NumberCommit, Range, TextResponse};
+use super::{Gui, Id, ModalPolicy, NumberCommit, Range, Rect, TextResponse};
 use crate::{
     window::event::{Event, Key, Modifiers, MouseButton},
     WgpuContext,
@@ -53,6 +53,12 @@ struct Form {
     hidden: Vec<bool>,
     /// Each field's response id while it is not being typed into.
     ids: Vec<Id>,
+    modal: bool,
+    popup: bool,
+    /// A number and a text field inside whichever covering layer is open.
+    top_value: f32,
+    top_text: String,
+    top_submitted: bool,
 }
 
 impl Form {
@@ -65,6 +71,11 @@ impl Form {
             enabled: vec![true; commits.len() + 1],
             hidden: vec![false; commits.len() + 1],
             ids: Vec::new(),
+            modal: false,
+            popup: false,
+            top_value: 0.0,
+            top_text: String::new(),
+            top_submitted: false,
         };
         form.ids = form
             .frame(&[])
@@ -77,7 +88,9 @@ impl Form {
 
     /// The responses by field; `None` for one that is not drawn. The text field is last.
     fn frame(&mut self, events: &[Event]) -> Vec<Option<TextResponse>> {
+        self.gui.set_open(Id::new("popup"), self.popup);
         self.gui.begin_frame(events, 400, 300, 0.016);
+        self.top_submitted = false;
         let mut ui = self.gui.root();
         let mut out = Vec::new();
         for (i, (value, commit)) in self.values.iter_mut().zip(&self.commits).enumerate() {
@@ -107,7 +120,43 @@ impl Form {
                 Vec2::new(80.0, 22.0),
             )));
         }
+        ui.set_enabled(true);
+        let (value, text, submitted) = (
+            &mut self.top_value,
+            &mut self.top_text,
+            &mut self.top_submitted,
+        );
+        let mut top = |ui: &mut super::Ui<'_>| {
+            ui.set_next_id("top number");
+            *submitted |= ui
+                .drag_value_edit_with(value, 0.1, Range::new(-100.0, 100.0), 1, ENTER_ONLY)
+                .submitted;
+            *submitted |= ui
+                .text_input_sized(Id::new("top text"), text, Vec2::new(80.0, 22.0))
+                .submitted;
+        };
+        ui.popup(
+            Id::new("popup"),
+            Rect::new(200.0, 180.0, 10.0, 10.0),
+            Vec2::new(120.0, 80.0),
+            &mut top,
+        );
+        let _ = super::modal(
+            &mut self.gui,
+            Id::new("modal"),
+            Vec2::new(150.0, 100.0),
+            &mut top,
+        );
         out
+    }
+
+    fn set_modal(&mut self, open: bool) {
+        self.modal = open;
+        if open {
+            self.gui.open_modal(Id::new("modal"), ModalPolicy::Locked);
+        } else {
+            self.gui.set_modal(None);
+        }
     }
 
     fn submitted(&mut self, events: &[Event]) -> Vec<usize> {
@@ -152,6 +201,8 @@ enum Interruption {
     Disabled,
     Hidden,
     WindowLost,
+    Modal,
+    Popup,
 }
 
 /// Run `lasting` interrupted frames, the first one carrying `events`, then come back.
@@ -161,12 +212,19 @@ fn interrupt(form: &mut Form, how: Interruption, lasting: usize, events: &[Event
         Interruption::Disabled => form.set_all(false, false),
         Interruption::Hidden => form.set_all(true, true),
         Interruption::WindowLost => first.insert(0, Event::Focused { focused: false }),
+        Interruption::Modal => form.set_modal(true),
+        Interruption::Popup => {
+            form.popup = true;
+            form.gui.set_open(Id::new("popup"), true);
+        }
     }
     let mut submitted = Vec::new();
     for i in 0..lasting {
         submitted.extend(form.submitted(if i == 0 { &first } else { &[] }));
     }
     form.set_all(true, false);
+    form.set_modal(false);
+    form.popup = false;
     if how == Interruption::WindowLost {
         submitted.extend(form.submitted(&[Event::Focused { focused: true }]));
     }
@@ -179,7 +237,12 @@ fn interrupt(form: &mut Form, how: Interruption, lasting: usize, events: &[Event
 #[test]
 fn an_enter_behind_a_tab_never_waits_for_a_field() -> anyhow::Result<()> {
     let ctx = WgpuContext::new_blocking(None)?;
-    for how in [Interruption::Disabled, Interruption::Hidden] {
+    for how in [
+        Interruption::Disabled,
+        Interruption::Hidden,
+        Interruption::Modal,
+        Interruption::Popup,
+    ] {
         for lasting in [1, 2, 10, 100] {
             // With one field Tab stays; with two it moves to a field holding a draft.
             for fields in [1, 2] {
@@ -212,6 +275,8 @@ fn an_enter_pressed_during_an_interruption_is_not_kept() -> anyhow::Result<()> {
         Interruption::Disabled,
         Interruption::Hidden,
         Interruption::WindowLost,
+        Interruption::Modal,
+        Interruption::Popup,
     ] {
         for lasting in [1, 2, 10] {
             let mut form = Form::new(&ctx, &[ENTER_ONLY]);
@@ -245,6 +310,8 @@ fn an_interrupted_draft_is_applied_by_enter_alone() -> anyhow::Result<()> {
         Interruption::Disabled,
         Interruption::Hidden,
         Interruption::WindowLost,
+        Interruption::Modal,
+        Interruption::Popup,
     ] {
         for on_tab in [false, true] {
             let commit = NumberCommit {
@@ -279,6 +346,8 @@ fn a_pending_focus_move_does_not_survive() -> anyhow::Result<()> {
         Interruption::Disabled,
         Interruption::Hidden,
         Interruption::WindowLost,
+        Interruption::Modal,
+        Interruption::Popup,
     ] {
         let mut form = Form::new(&ctx, &[ENTER_ONLY]);
         form.gui.request_focus(Id::new("text"));
@@ -296,8 +365,10 @@ fn a_pending_focus_move_does_not_survive() -> anyhow::Result<()> {
         let mut later = interrupt(&mut form, how, 2, &[]);
         later.extend(form.submitted(&[]));
         // The Tab counts, what was typed behind it does not.
+        // A modal takes the focus with it.
+        let moved = form.gui.has_focus(Id::new("text")) != (how == Interruption::Modal);
         anyhow::ensure!(
-            later.is_empty() && form.text.is_empty() && form.gui.has_focus(Id::new("text")),
+            later.is_empty() && form.text.is_empty() && moved,
             "{how:?}: {later:?} {:?}",
             form.text
         );
@@ -517,6 +588,8 @@ fn input_of_a_return_frame_arrives(
     centers: &[Vec2],
 ) -> anyhow::Result<bool> {
     // Let the last click and any drag run out; the fields stay as they were left.
+    form.set_modal(false);
+    form.popup = false;
     drop(form.frame(&[release(Vec2::new(390.0, 290.0))]));
     for _ in 0..30 {
         drop(form.frame(&[]));
@@ -961,6 +1034,83 @@ fn a_typed_value_never_lands_in_another_field() -> anyhow::Result<()> {
 }
 
 #[test]
+fn a_covering_layer_takes_what_its_opening_frame_holds() -> anyhow::Result<()> {
+    let ctx = WgpuContext::new_blocking(None)?;
+    for modal in [true, false] {
+        for commit in [ENTER_ONLY, BLUR, BOTH] {
+            let mut form = Form::new(&ctx, &[commit]);
+            // The field underneath has the focus and a draft when the layer opens.
+            form.open(0)?;
+            drop(form.frame(&[typed("5")]));
+            if modal {
+                form.set_modal(true);
+            } else {
+                form.popup = true;
+                form.gui.set_open(Id::new("popup"), true);
+            }
+            drop(form.frame(&[key(Key::Tab), typed("7"), key(Key::Enter)]));
+            drop(form.frame(&[]));
+            anyhow::ensure!(
+                form.top_submitted && form.top_value == 7.0 && form.values[0] == 1.0,
+                "modal {modal} {commit:?}: {} {} {:?}",
+                form.top_submitted,
+                form.top_value,
+                form.values
+            );
+            // Nothing left over in the layer reaches the field when the layer closes.
+            drop(form.frame(&[key(Key::Tab), key(Key::Enter)]));
+            form.set_modal(false);
+            form.popup = false;
+            let mut submitted = Vec::new();
+            for _ in 0..4 {
+                submitted.extend(form.submitted(&[]));
+            }
+            anyhow::ensure!(
+                submitted.is_empty() && form.values[0] == 1.0,
+                "closing, modal {modal} {commit:?}: {submitted:?} {:?}",
+                form.values
+            );
+        }
+    }
+    Ok(())
+}
+
+/// The layer opens in the frame after a Tab and an Enter: the field below gets neither.
+#[test]
+fn a_layer_opening_behind_a_tab_stops_what_was_on_its_way() -> anyhow::Result<()> {
+    let ctx = WgpuContext::new_blocking(None)?;
+    for modal in [true, false] {
+        let mut form = Form::new(&ctx, &[ENTER_ONLY, ENTER_ONLY]);
+        form.open(1)?;
+        drop(form.frame(&[typed("7")]));
+        form.open(0)?;
+        drop(form.frame(&[typed("5")]));
+        drop(form.frame(&[key(Key::Tab), key(Key::Enter)]));
+        if modal {
+            form.set_modal(true);
+        } else {
+            form.popup = true;
+            form.gui.set_open(Id::new("popup"), true);
+        }
+        let mut submitted = Vec::new();
+        for _ in 0..3 {
+            submitted.extend(form.submitted(&[]));
+        }
+        form.set_modal(false);
+        form.popup = false;
+        for _ in 0..3 {
+            submitted.extend(form.submitted(&[]));
+        }
+        anyhow::ensure!(
+            submitted.is_empty() && form.values == [1.0, 1.0],
+            "modal {modal}: {submitted:?} {:?}",
+            form.values
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn a_drag_does_not_outlast_the_typing_that_replaced_it() -> anyhow::Result<()> {
     let ctx = WgpuContext::new_blocking(None)?;
     let mut form = Form::new(&ctx, &[BOTH]);
@@ -1051,6 +1201,17 @@ fn random_sequences_submit_only_from_a_current_enter() -> anyhow::Result<()> {
                     form.hidden[i] = !form.hidden[i];
                 }
             }
+            if random.one_in(if form.modal { 2 } else { 30 }) {
+                let open = !form.modal;
+                form.set_modal(open);
+                behind_tab &= !open;
+            }
+            if random.one_in(if form.popup { 2 } else { 30 }) {
+                form.popup = !form.popup;
+                form.gui.set_open(Id::new("popup"), form.popup);
+                behind_tab &= !form.popup;
+            }
+            let covered = form.modal || form.popup;
             let mut events = Vec::new();
             let mut lost = false;
             if random.one_in(if focused_window { 25 } else { 3 }) {
@@ -1090,7 +1251,7 @@ fn random_sequences_submit_only_from_a_current_enter() -> anyhow::Result<()> {
             let tab = events.iter().position(|e| is(e, Key::Tab));
             let text = events.iter().any(|e| matches!(e, Event::Text { .. }));
             script.push(format!(
-                "{frame}: enabled {:?} hidden {:?} {}",
+                "{frame}: covered {covered} enabled {:?} hidden {:?} {}",
                 form.enabled,
                 form.hidden,
                 events
@@ -1110,8 +1271,11 @@ fn random_sequences_submit_only_from_a_current_enter() -> anyhow::Result<()> {
             let before = form.values.clone();
             let responses = form.frame(&events);
             for i in 0..FIELDS {
-                let interrupted = !form.enabled[i] || form.hidden[i] || !focused_window || lost;
-                pressed_since[i] = !interrupted && (pressed_since[i] || press);
+                let interrupted =
+                    !form.enabled[i] || form.hidden[i] || !focused_window || lost || covered;
+                // What a layer does to a held pointer is the capture's business, not this test's.
+                let cut = !form.enabled[i] || form.hidden[i] || !focused_window || lost;
+                pressed_since[i] = !cut && (pressed_since[i] || press);
                 if interrupted {
                     fresh[i] = false;
                 } else if text {
@@ -1134,6 +1298,7 @@ fn random_sequences_submit_only_from_a_current_enter() -> anyhow::Result<()> {
                 seen += 1;
                 let on_tab = i == 0 && number.on_tab && tab.is_some();
                 let allowed = form.enabled[i]
+                    && !covered
                     && focused_window
                     && if response.blurred {
                         fresh[i]

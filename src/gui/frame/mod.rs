@@ -101,6 +101,9 @@ pub struct Gui {
     pointer_over_popup_prev: bool,
     open: HashMap<Id, bool>,
     open_prev: HashMap<Id, bool>,
+    /// The `open` flags left by the dismissals of this frame, and of the one before.
+    open_kept: HashMap<Id, bool>,
+    open_before: HashMap<Id, bool>,
     modal: Option<Id>,
     modal_policy: ModalPolicy,
     modal_rect: Option<Rect>,
@@ -173,6 +176,8 @@ impl Gui {
             pointer_over_popup_prev: false,
             open: HashMap::new(),
             open_prev: HashMap::new(),
+            open_kept: HashMap::new(),
+            open_before: HashMap::new(),
             modal: None,
             modal_policy: ModalPolicy::default(),
             modal_rect: None,

@@ -40,6 +40,8 @@ impl Ui<'_> {
         let scroll_id = id.with("scroll-x");
         let text_x = inner.min.x - self.gui().scalar(scroll_id);
         let enabled = self.enabled();
+        // Under a modal or popup a field takes nothing from the keyboard.
+        let takes_keys = enabled && !self.gui().keys_blocked();
         if self.gui().field_usable(id, enabled) {
             self.gui().tab_stop(id, r.rect, enabled);
             if self.gui().tab_arrived(id) {
@@ -70,7 +72,7 @@ impl Ui<'_> {
                 edit.move_to(best, extend);
             }
         }
-        let focused = self.gui().has_focus(id) && enabled;
+        let focused = self.gui().has_focus(id) && takes_keys;
         if focused {
             self.gui().use_keyboard();
         }

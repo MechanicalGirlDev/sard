@@ -127,6 +127,10 @@ impl Gui {
             }
         }
 
+        // What stayed open after last frame's press and Escape were dealt with.
+        core::mem::swap(&mut self.open_before, &mut self.open_kept);
+        self.open_kept.clone_from(&self.open);
+
         if let Some(id) = self.focus_next.take() {
             self.focus = Some(id);
         }
@@ -311,8 +315,8 @@ impl Gui {
     /// Offer an input field to Tab navigation. Hidden fields and fields behind a popup
     /// or modal are left out.
     pub(crate) fn tab_stop(&mut self, id: Id, rect: Rect, takes_input: bool) {
-        let open = self.layer == LAYER_POPUP
-            || (self.modal.is_none() && !self.modal_blocked_frame && self.popups_prev.is_empty());
+        let open =
+            !self.keys_blocked() && (self.layer == LAYER_POPUP || self.popups_prev.is_empty());
         if open && self.clip_rect().contains(rect.center()) {
             self.tab_stops.push((id, takes_input));
         }
@@ -328,6 +332,19 @@ impl Gui {
     /// Keep focus where it is (the focused field refuses to be left).
     pub(crate) fn refuse_tab(&mut self) {
         self.text_input.cancel();
+    }
+
+    /// Whether a modal or popup keeps the keyboard from what is being built.
+    pub(crate) fn keys_blocked(&self) -> bool {
+        // A popup counts from the frame it is opened in, before it has been drawn; an
+        // `open` flag that no popup answers to does not.
+        let popup = !self.open.is_empty()
+            && (!self.popups_prev.is_empty()
+                || self
+                    .open
+                    .keys()
+                    .any(|id| !self.open_before.contains_key(id)));
+        self.layer != LAYER_POPUP && (self.modal.is_some() || self.modal_blocked_frame || popup)
     }
 
     /// Whether Tab gave `id` the focus this frame.

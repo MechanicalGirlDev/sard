@@ -115,7 +115,8 @@ impl Ui<'_> {
         let enabled = self.enabled();
         let (was_enabled, was_drawn, missed) = self.gui().field_drawn(edit_id, enabled);
         let usable = self.gui().field_usable(edit_id, enabled);
-        let interrupted = !enabled || missed || self.gui().window_lost();
+        let blocked = self.gui().keys_blocked();
+        let interrupted = !enabled || missed || blocked || self.gui().window_lost();
         // Disabled too long, or away so long that leaving it would now commit: what
         // was typed must never be applied later. A draft that only Enter commits may
         // be left and come back to.
@@ -140,7 +141,8 @@ impl Ui<'_> {
             let focused = self.gui().has_focus(edit_id);
             let state = self.gui().scalar(state_id);
             // Typing the shown text again changes nothing on screen but is still an entry.
-            let retyped = focused && self.enabled() && self.gui().entering_text(edit_id);
+            let retyped =
+                focused && self.enabled() && !blocked && self.gui().entering_text(edit_id);
             let edited = t.changed || retyped || state >= EDITED;
             // What an interruption went through is left for a new Enter to apply.
             let mut held = state >= HELD || edited && interrupted;
@@ -154,7 +156,7 @@ impl Ui<'_> {
             let mut submitted = false;
             let mut rejected = None;
             let mut blurred = false;
-            let paused = !self.enabled();
+            let paused = !self.enabled() || blocked;
             if self.gui().key_pressed(Key::Escape) {
                 close = Some(false);
             } else if paused {
