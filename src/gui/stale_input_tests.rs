@@ -1131,6 +1131,105 @@ fn a_drag_does_not_outlast_the_typing_that_replaced_it() -> anyhow::Result<()> {
     Ok(())
 }
 
+#[test]
+fn a_field_left_by_the_second_tab_of_a_frame_commits_as_usual() -> anyhow::Result<()> {
+    let ctx = WgpuContext::new_blocking(None)?;
+    let mut form = Form::new(
+        &ctx,
+        &[NumberCommit {
+            on_tab: true,
+            on_blur: false,
+        }; 3],
+    );
+    form.open(0)?;
+    let mut submitted = form.submitted(&[key(Key::Tab), typed("5"), key(Key::Tab)]);
+    for _ in 0..4 {
+        submitted.extend(form.submitted(&[]));
+    }
+    anyhow::ensure!(
+        submitted == [1] && form.values == [1.0, 5.0, 1.0],
+        "{submitted:?} {:?}",
+        form.values
+    );
+    Ok(())
+}
+
+#[test]
+fn a_modal_takes_a_tab_on_its_way_with_it() -> anyhow::Result<()> {
+    let ctx = WgpuContext::new_blocking(None)?;
+    let mut form = Form::new(&ctx, &[ENTER_ONLY]);
+    form.open(0)?;
+    drop(form.frame(&[key(Key::Tab), key(Key::Tab)]));
+    form.set_modal(true);
+    drop(form.frame(&[typed("7"), key(Key::Enter)]));
+    drop(form.frame(&[]));
+    anyhow::ensure!(
+        !form.gui.has_focus(Id::new("text")) && !form.gui.has_focus(form.ids[0]),
+        "the Tab moved on under the modal"
+    );
+    anyhow::ensure!(
+        form.top_value == 0.0 && !form.top_submitted && form.top_text.is_empty(),
+        "{} {:?}",
+        form.top_value,
+        form.top_text
+    );
+    Ok(())
+}
+
+#[test]
+fn a_tab_in_the_frame_that_dismisses_a_modal_reaches_nothing_below() -> anyhow::Result<()> {
+    let ctx = WgpuContext::new_blocking(None)?;
+    let mut form = Form::new(&ctx, &[ENTER_ONLY]);
+    form.gui.open_modal(Id::new("modal"), ModalPolicy::Dismiss);
+    drop(form.frame(&[]));
+    drop(form.frame(&[key(Key::Escape), key(Key::Tab), typed("7"), key(Key::Enter)]));
+    let mut submitted = Vec::new();
+    for _ in 0..3 {
+        submitted.extend(form.submitted(&[]));
+    }
+    anyhow::ensure!(
+        submitted.is_empty() && form.values[0] == 1.0 && form.text.is_empty(),
+        "{submitted:?} {:?}",
+        form.values
+    );
+    Ok(())
+}
+
+#[test]
+fn what_is_typed_as_a_modal_is_dismissed_does_not_reach_below() -> anyhow::Result<()> {
+    let ctx = WgpuContext::new_blocking(None)?;
+    let mut gui = Gui::new(&ctx, wgpu::TextureFormat::Rgba8Unorm);
+    gui.open_modal(Id::new("modal"), ModalPolicy::Dismiss);
+    gui.begin_frame(&[], 400, 300, 0.016);
+    gui.begin_frame(&[typed("z")], 400, 300, 0.016);
+    // The application closes the modal and hands the focus below in the very same frame.
+    gui.set_modal(None);
+    gui.set_focus(Some(Id::new("text")));
+    let mut text = String::new();
+    let _ = (gui
+        .root()
+        .text_input_sized(Id::new("text"), &mut text, Vec2::new(80.0, 22.0)),);
+    anyhow::ensure!(text.is_empty(), "{text:?}");
+    Ok(())
+}
+
+#[test]
+fn typing_at_a_covered_draft_does_not_make_it_an_entry() -> anyhow::Result<()> {
+    let ctx = WgpuContext::new_blocking(None)?;
+    let mut form = Form::new(&ctx, &[ENTER_ONLY]);
+    form.open(0)?;
+    form.popup = true;
+    form.gui.set_open(Id::new("popup"), true);
+    drop(form.frame(&[typed("5")]));
+    // The application moved the value meanwhile: the draft still shows the old one.
+    form.values[0] = 2.0;
+    form.popup = false;
+    drop(form.frame(&[]));
+    drop(form.frame(&[key(Key::Enter)]));
+    anyhow::ensure!(form.values[0] == 2.0, "{:?}", form.values);
+    Ok(())
+}
+
 /// xorshift64.
 struct Random(u64);
 

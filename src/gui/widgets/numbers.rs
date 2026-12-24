@@ -156,7 +156,7 @@ impl Ui<'_> {
             let mut submitted = false;
             let mut rejected = None;
             let mut blurred = false;
-            let paused = !self.enabled() || blocked;
+            let paused = !self.enabled();
             if self.gui().key_pressed(Key::Escape) {
                 close = Some(false);
             } else if paused {
