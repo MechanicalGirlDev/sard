@@ -1038,3 +1038,37 @@ fn a_tree_row_click_survives_a_frame_without_the_tree() -> anyhow::Result<()> {
     anyhow::ensure!(frame(&mut gui, true, &[release(at)]));
     Ok(())
 }
+
+/// Beginning a tree twice in one frame is not a frame without it.
+#[test]
+fn a_tree_begun_twice_in_a_frame_keeps_its_drag() -> anyhow::Result<()> {
+    let ctx = WgpuContext::new_blocking(None)?;
+    let mut gui = Gui::new(&ctx, wgpu::TextureFormat::Rgba8Unorm);
+    let mut drag = TreeDrag::default();
+    let mut frame = |events: &[Event]| {
+        gui.begin_frame(events, 400, 300, 0.016);
+        drag.begin_frame(&mut gui, true);
+        drag.begin_frame(&mut gui, true);
+        let mut ui = gui.root();
+        let mut dropped = false;
+        for row in 0..2_u32 {
+            let top = 20.0 * row as f32;
+            let area = Rect::new(0.0, top, 100.0, top + 20.0);
+            let r = ui.interact(Id::new(("row", row)), area, Sense::DRAG);
+            let _ = drag.row(&mut ui, row, &r, true);
+        }
+        dropped |= drag.finish(&mut ui, |_, _, at| Some(at)).is_some();
+        dropped
+    };
+    let (from, to) = (Vec2::new(10.0, 10.0), Vec2::new(10.0, 30.0));
+    let _ = frame(&[]);
+    let _ = frame(&[press(from)]);
+    let _ = frame(&[Event::MouseMotion {
+        delta: (to - from).into(),
+        position: to.into(),
+        modifiers: Modifiers::default(),
+        handled: false,
+    }]);
+    anyhow::ensure!(frame(&[release(to)]));
+    Ok(())
+}

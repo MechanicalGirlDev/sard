@@ -86,7 +86,8 @@ impl<K: Clone + Eq> TreeDrag<K> {
         self.enabled = enabled;
         // The tree was not there for a frame: the drag is over. The capture is left
         // alone, so that a click on the row is still a click.
-        if core::mem::replace(&mut self.frame, gui.frame()) + 1 != self.frame {
+        let last = core::mem::replace(&mut self.frame, gui.frame());
+        if last != self.frame && last + 1 != self.frame {
             self.source = None;
             self.dragging = false;
         }
