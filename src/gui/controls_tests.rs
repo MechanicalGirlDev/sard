@@ -277,39 +277,16 @@ fn paused(f: &mut Fields, events: &[Event]) {
 }
 
 #[test]
-fn a_short_disabled_spell_keeps_what_is_typed() -> anyhow::Result<()> {
+fn a_short_disabled_spell_keeps_the_draft_and_drops_the_keys() -> anyhow::Result<()> {
     let mut f = Fields::new()?;
-    f.commit = NumberCommit {
-        on_tab: true,
-        on_blur: false,
-    };
     f.double_click(0);
     f.send(&[typed("5")]);
-    f.frame(&[key(Key::Tab, false)]);
-    // Disabled from the frame Tab arrives at the next field, while the user goes on.
-    paused(&mut f, &[typed("6")]);
+    paused(&mut f, &[typed("6"), key(Key::Enter, false)]);
     f.disabled = false;
     f.send(&[]);
-    f.send(&[key(Key::Tab, false)]);
-    anyhow::ensure!(f.values == [5.0, 6.0, 2.0], "{:?}", f.values);
-    // The order of Tab also survives the spell.
-    paused(&mut f, &[typed("7")]);
-    f.disabled = false;
-    f.send(&[]);
+    anyhow::ensure!(f.values[0] == 0.0, "applied later: {:?}", f.values);
+    // The field still has the focus, and a new Enter applies what it shows.
     f.send(&[key(Key::Enter, false)]);
-    anyhow::ensure!(f.values == [5.0, 6.0, 7.0], "{:?}", f.values);
-    Ok(())
-}
-
-#[test]
-fn enter_during_a_short_disabled_spell_applies_afterwards() -> anyhow::Result<()> {
-    let mut f = Fields::new()?;
-    f.double_click(0);
-    f.send(&[typed("5")]);
-    paused(&mut f, &[key(Key::Enter, false)]);
-    anyhow::ensure!(f.values[0] == 0.0, "applied while disabled");
-    f.disabled = false;
-    f.send(&[]);
     anyhow::ensure!(f.values[0] == 5.0, "{:?}", f.values);
     Ok(())
 }

@@ -391,19 +391,8 @@ where
             } => {
                 let pressed = matches!(key_event.state, winit::event::ElementState::Pressed);
                 if let Some(key) = Key::from_winit(&key_event.logical_key) {
-                    if pressed {
-                        self.events.push(Event::KeyPress {
-                            key,
-                            modifiers,
-                            handled: false,
-                        });
-                    } else {
-                        self.events.push(Event::KeyRelease {
-                            key,
-                            modifiers,
-                            handled: false,
-                        });
-                    }
+                    self.events
+                        .extend(key_change(key, pressed, key_event.repeat, modifiers));
                 }
 
                 // Emit composed text (shift/layout-correct) for text fields. Filter
@@ -537,8 +526,47 @@ pub fn screen_target<'a>(input: &'a FrameInput<'a>) -> RenderTarget<'a> {
     )
 }
 
+/// The event a key going down or coming up makes. A held Enter is one press:
+/// auto-repeat must not submit, or submit again the field that the focus or an
+/// interruption has brought under it.
+fn key_change(key: Key, pressed: bool, repeat: bool, modifiers: Modifiers) -> Option<Event> {
+    let handled = false;
+    match pressed {
+        true if repeat && key == Key::Enter => None,
+        true => Some(Event::KeyPress {
+            key,
+            modifiers,
+            handled,
+        }),
+        false => Some(Event::KeyRelease {
+            key,
+            modifiers,
+            handled,
+        }),
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_enter_does_not_repeat() {
+        use super::{key_change, Event, Key, Modifiers};
+        let press = |key, repeat| {
+            matches!(
+                key_change(key, true, repeat, Modifiers::default()),
+                Some(Event::KeyPress { .. })
+            )
+        };
+        assert!(!press(Key::Enter, true));
+        assert!(press(Key::Enter, false));
+        assert!(press(Key::Backspace, true));
+        assert!(press(Key::Left, true));
+        assert!(matches!(
+            key_change(Key::Enter, false, false, Modifiers::default()),
+            Some(Event::KeyRelease { .. })
+        ));
+    }
+
     use super::*;
 
     #[test]

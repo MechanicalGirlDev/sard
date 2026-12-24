@@ -1,6 +1,6 @@
 use super::{
-    Cursor, Id, Key, NumberCommit, NumberReject, Range, Rect, Response, Sense, TextResponse,
-    TextStyle, Ui, Vec2,
+    Cursor, Id, NumberCommit, NumberReject, Range, Rect, Response, Sense, TextResponse, TextStyle,
+    Ui, Vec2,
 };
 
 /// Number-field draft states; an untouched one is zero.
@@ -79,6 +79,20 @@ impl Ui<'_> {
     /// Drag a number, or double-click / Tab to it to type a new one over the selected
     /// text. Enter commits, Escape returns to the value, and by default so does losing
     /// focus; Tab moves on without committing. See [`Self::drag_value_edit_with`].
+    ///
+    /// Input never waits for a field. What is pressed while it is disabled, not drawn or
+    /// in a background window is gone. An Enter or Tab from before such a spell commits
+    /// nothing afterwards. A draft whose field is disabled for more than a second is
+    /// dropped without a report. So is the draft of a field that commits on losing focus
+    /// when it is not drawn for that long; a field without that gesture keeps its draft
+    /// while hidden, and only a new Enter applies it.
+    ///
+    /// **A field that commits on losing focus, as this one does, can report `submitted`
+    /// together with `blurred` without any confirming action of the user**: when the
+    /// application opens a modal or calls `set_focus(None)`, or when the draft is left
+    /// after an interruption. Where that matters, as for a target angle, use a field
+    /// that only Enter commits ([`NumberCommit`] with both off), or treat a `blurred`
+    /// report as not confirmed.
     pub fn drag_value_edit(
         &mut self,
         value: &mut f32,
@@ -107,9 +121,12 @@ impl Ui<'_> {
         let before = *value;
         let size = self.resolve_size(Vec2::new(80.0, style.control_height));
         // A host may disable its fields for a moment while it applies an edit. A field
-        // that just took input stays in the Tab order and keeps its draft meanwhile.
+        // that just took input keeps its draft meanwhile.
         let enabled = self.enabled();
-        let (was_enabled, was_drawn) = self.gui().field_drawn(edit_id, enabled);
+        let (was_enabled, was_drawn, missed) = self.gui().field_drawn(edit_id, enabled);
+        let usable = self.gui().field_usable(edit_id, enabled);
+        let blocked = self.gui().keys_blocked();
+        let interrupted = !enabled || missed || blocked || self.gui().window_lost();
         // Disabled too long, or away so long that leaving it would now commit: what
         // was typed must never be applied later. A draft that only Enter commits may
         // be left and come back to.
@@ -118,24 +135,34 @@ impl Ui<'_> {
         } else {
             !was_enabled
         };
-        if stale && self.gui().string(edit_id).is_some() {
+        // The focus stays: it is the place the next Tab goes on from.
+        if stale {
             self.gui().set_string(edit_id, None);
-            if self.gui().has_focus(edit_id) {
-                self.gui().set_focus(None);
-            }
         }
-        let recent = enabled || was_enabled;
-        if recent && self.gui().tab_arrived(edit_id) && self.gui().string(edit_id).is_none() {
+        if usable && self.gui().tab_arrived(edit_id) && self.gui().string(edit_id).is_none() {
             self.begin_number_edit(edit_id, state_id, *value, decimals);
         }
         if let Some(mut buf) = self.gui().string(edit_id).cloned() {
+            // A field being typed into is not being dragged.
+            if self.gui().is_active(id) {
+                self.gui().clear_active();
+            }
             let t = self.text_field(edit_id, &mut buf, size, "", false);
             let focused = self.gui().has_focus(edit_id);
             let state = self.gui().scalar(state_id);
             // Typing the shown text again changes nothing on screen but is still an entry.
-            let retyped = focused && self.gui().entering_text();
+            let retyped = self.enabled() && !blocked && self.gui().entering_text(edit_id);
             let edited = t.changed || retyped || state >= EDITED;
-            let mut held = state >= HELD;
+            // What an interruption went through is left for a new Enter to apply, unless
+            // leaving the field commits anyway: then it is handed over as any blur, so
+            // that a host waiting for the draft to end is told, and told once.
+            // Nor may a Tab turn into a commit where it is not one, whatever kept the
+            // field from seeing it: a modal opened with it, or one of the above.
+            let tabbed = !commit.on_tab
+                && edited
+                && (self.gui().tabbed_away(edit_id)
+                    || !focused && self.gui().key_pressed(crate::Key::Tab));
+            let mut held = state >= HELD || tabbed || edited && interrupted && !commit.on_blur;
             let parsed = match buf.trim().parse::<f32>() {
                 Ok(v) if v.is_finite() => Ok(v),
                 Ok(_) => Err(NumberReject::NotFinite),
@@ -147,16 +174,14 @@ impl Ui<'_> {
             let mut rejected = None;
             let mut blurred = false;
             let paused = !self.enabled();
-            if paused {
-                self.gui().tab_stop(edit_id, t.response.rect);
-            }
-            if self.gui().key_pressed(Key::Escape) {
+            if self.gui().escapes(edit_id) {
+                // This Escape is spent here, even on a field that takes nothing else.
+                if focused {
+                    self.gui().use_keyboard();
+                }
                 close = Some(false);
             } else if paused {
-                // `text_field` took nothing in; the typing waits until it can.
-                if self.gui().has_focus(edit_id) {
-                    self.gui().defer_input();
-                }
+                // `text_field` took nothing in, and nothing is kept for later.
             } else if t.submitted {
                 match parsed {
                     Ok(_) => {
@@ -171,10 +196,10 @@ impl Ui<'_> {
                 } else if let Err(reason) = parsed {
                     rejected = Some(reason);
                     self.gui().refuse_tab();
-                } else if commit.on_tab {
+                } else if commit.on_tab && !held && !interrupted {
                     submitted = true;
                     close = Some(true);
-                } else {
+                } else if !commit.on_tab || held {
                     held = true;
                 }
             } else if !focused {
@@ -196,7 +221,7 @@ impl Ui<'_> {
                 self.gui().set_string(edit_id, None);
                 // Tab still needs to know where it starts from.
                 if self.gui().has_focus(edit_id) && !self.gui().tab_leaving(edit_id) {
-                    self.gui().set_focus(None);
+                    self.gui().move_focus(None);
                 }
             } else {
                 self.gui().set_string(edit_id, Some(buf));
@@ -220,10 +245,17 @@ impl Ui<'_> {
                 blurred,
             };
         }
+        // A drag does not go on through a spell in which the field could not be used. The
+        // old capture goes before this frame's input is read, so that it moves nothing,
+        // while a press made now takes a new one.
+        if (!enabled || missed || blocked) && self.gui().is_active(id) {
+            self.gui().clear_active();
+        }
+        self.gui().idle_focus(edit_id);
         let r = self.allocate_response(size, Sense::DRAG, id);
         let enabled = self.enabled();
-        if recent {
-            self.gui().tab_stop(edit_id, r.rect);
+        if usable {
+            self.gui().tab_stop(edit_id, r.rect, enabled);
         }
         if r.pressed {
             self.gui().set_scalar(id.with("start_value"), *value);
@@ -247,7 +279,7 @@ impl Ui<'_> {
             if let Some(dragged) = preview {
                 self.begin_number_edit(edit_id, state_id, dragged, decimals);
                 self.gui().set_scalar(state_id, HELD);
-                self.gui().request_focus(edit_id);
+                self.gui().claim_focus(edit_id);
             }
         }
         let measured = self
@@ -255,7 +287,7 @@ impl Ui<'_> {
             .measure_styled(&text, style.font_size, TextStyle::MONO);
         if enabled && r.double_clicked {
             self.begin_number_edit(edit_id, state_id, *value, decimals);
-            self.gui().request_focus(edit_id);
+            self.gui().claim_focus(edit_id);
             self.gui().clear_active();
         }
         let p = &style.palette;

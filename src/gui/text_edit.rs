@@ -1,8 +1,9 @@
 //! Single-line widget editing and clipboard input.
 
-use std::ops::Range;
+use std::{collections::VecDeque, ops::Range};
 
-use crate::window::event::{Event, ImeEvent, Key};
+use super::Id;
+use crate::window::event::{Event, ImeEvent, Key, MouseButton};
 
 #[derive(Clone, Copy)]
 pub(crate) struct TextEdit {
@@ -25,58 +26,194 @@ impl TextEdit {
 
 #[derive(Default)]
 pub(super) struct TextInput {
+    /// This frame's input for the focused field.
     events: Vec<Event>,
-    /// Events typed after a Tab: they belong to the field it moves to.
-    deferred: Vec<Event>,
+    /// The field `events` belong to: the one a Tab named, or the one that had the focus
+    /// as the frame began. `None`: whoever has the focus takes them.
+    target: Option<Id>,
+    /// Where in `events` the mouse button went down. What is before it is `target`'s;
+    /// what is after it belongs to whichever field the click gave the focus.
+    click: Option<usize>,
+    /// The Tabs of this frame, `true` for Shift+Tab, each with what was typed after it.
+    /// Where they go is known once the frame's fields are.
+    tabs: Vec<(bool, Vec<Event>)>,
+    /// Fields still to be visited, each with what was typed for it: one a frame.
+    queue: VecDeque<(Id, Vec<Event>)>,
     // Keep ownership alive so other Linux applications can request copied text.
     clipboard: Option<arboard::Clipboard>,
 }
 
 impl TextInput {
+    /// Take in a frame's events. What comes before its first Tab follows what is
+    /// already queued.
     pub(super) fn update(&mut self, events: &[Event]) {
+        // A click overrides the Tabs not yet acted on, and so what was typed behind them.
+        let overridden = self.click_overrides(events);
         self.events.clear();
-        // Typing that waited for a field does not follow a click to another one.
-        if events
-            .iter()
-            .any(|event| matches!(event, Event::MousePress { .. }))
-        {
-            self.deferred.clear();
+        self.target = None;
+        self.click = None;
+        for event in events {
+            match event {
+                // What is on its way to another field does not wait out a spell without
+                // the window.
+                Event::Focused { focused: false } => {
+                    if !self.queue.is_empty() {
+                        self.events.clear();
+                    }
+                    self.drop_waiting();
+                }
+                // What was typed behind a Tab, or between two clicks, goes nowhere.
+                Event::MousePress {
+                    button: MouseButton::Left,
+                    ..
+                } => {
+                    self.tabs.clear();
+                    self.events.truncate(self.click.unwrap_or(usize::MAX));
+                    self.click = Some(self.events.len());
+                }
+                Event::KeyPress { .. } | Event::Text { .. } | Event::Ime(ImeEvent::Commit(_)) => {
+                    if let Some(backward) = tab_direction(event) {
+                        self.tabs.push((backward, Vec::new()));
+                        continue;
+                    }
+                    let values = match self.tabs.last_mut() {
+                        Some((_, values)) => values,
+                        None => &mut self.events,
+                    };
+                    values.push(event.clone());
+                }
+                _ => {}
+            }
         }
-        self.events.append(&mut self.deferred);
-        self.events.extend(
-            events
-                .iter()
-                .filter(|event| {
-                    matches!(
-                        event,
-                        Event::KeyPress { .. }
-                            | Event::Text { .. }
-                            | Event::Ime(ImeEvent::Commit(_))
-                    )
-                })
-                .cloned(),
-        );
-        if let Some(at) = self.events.iter().position(|e| tab_direction(e).is_some()) {
-            self.deferred = self.events.split_off(at + 1);
+        if let Some((_, values)) = self.queue.back_mut() {
+            values.append(&mut self.events);
+        }
+        if overridden {
+            self.drop_before_click();
         }
     }
 
-    /// Move this frame's events ahead of those already waiting for the next one.
-    pub(super) fn defer(&mut self) {
-        let waiting = core::mem::take(&mut self.deferred);
-        self.deferred.append(&mut self.events);
-        self.deferred.extend(waiting);
+    /// Give what was typed before this frame's click to no field.
+    pub(super) fn drop_before_click(&mut self) {
+        if let Some(at) = self.click {
+            self.events.drain(..at).for_each(drop);
+            self.click = Some(0);
+        }
     }
 
-    pub(super) fn has_text(&self) -> bool {
-        self.events.iter().any(
-            |event| matches!(event, Event::Text { text } if text.chars().any(|c| !c.is_control())),
-        )
+    /// Whether these events click away from a Tab of an earlier frame.
+    fn click_overrides(&mut self, events: &[Event]) -> bool {
+        let clicked = events.iter().any(|event| {
+            matches!(
+                event,
+                Event::MousePress {
+                    button: MouseButton::Left,
+                    ..
+                }
+            )
+        });
+        let overridden = clicked && self.tab_follows();
+        if overridden {
+            self.cancel();
+        }
+        overridden
     }
 
-    /// This frame's Tab (`false`) or Shift+Tab (`true`).
-    pub(super) fn tab(&self) -> Option<bool> {
-        self.events.last().and_then(tab_direction)
+    /// The field that had the focus as this frame began.
+    pub(super) fn belongs_to(&mut self, focus: Option<Id>) {
+        self.target = focus;
+    }
+
+    /// The Tabs of the last frame, to be given their fields.
+    pub(super) fn take_tabs(&mut self) -> Vec<(bool, Vec<Event>)> {
+        core::mem::take(&mut self.tabs)
+    }
+
+    /// The field the last queued Tab goes to.
+    pub(super) fn last_target(&self) -> Option<Id> {
+        self.queue.back().map(|(id, _)| *id)
+    }
+
+    pub(super) fn push(&mut self, id: Id, values: Vec<Event>) {
+        self.queue.push_back((id, values));
+    }
+
+    /// Move on to the next queued field: its values are this frame's.
+    pub(super) fn next(&mut self) -> Option<Id> {
+        let (id, values) = self.queue.pop_front()?;
+        self.events = values;
+        self.target = Some(id);
+        Some(id)
+    }
+
+    /// Whether a Tab is still to move the focus on.
+    pub(super) fn tab_follows(&self) -> bool {
+        !self.tabs.is_empty() || !self.queue.is_empty()
+    }
+
+    /// Forget the Tabs not yet acted on and what was typed behind them.
+    pub(super) fn cancel(&mut self) {
+        self.tabs.clear();
+        self.queue.clear();
+    }
+
+    /// Forget the values waiting for a field unless `keep` holds for it. The Tabs
+    /// stay: the focus still goes where the user sent it.
+    pub(super) fn drop_queued(&mut self, keep: impl Fn(Id) -> bool) {
+        for (id, values) in &mut self.queue {
+            if !keep(*id) {
+                values.clear();
+            }
+        }
+    }
+
+    /// Forget all waiting values, those behind a Tab without a field yet included.
+    pub(super) fn drop_waiting(&mut self) {
+        self.drop_queued(|_| false);
+        for (_, values) in &mut self.tabs {
+            values.clear();
+        }
+    }
+
+    /// Whether a click has taken the keys typed before it away from `id`.
+    pub(super) fn before_click(&self, id: Id) -> Range<usize> {
+        match self.click {
+            Some(at) if self.target == Some(id) => 0..at,
+            _ => 0..0,
+        }
+    }
+
+    /// The events left for the field that has the focus, if that is `id`.
+    pub(super) fn after_click(&self, id: Id) -> Range<usize> {
+        match self.click {
+            Some(at) => at..self.events.len(),
+            None if self.target.is_none_or(|target| target == id) => 0..self.events.len(),
+            None => 0..0,
+        }
+    }
+
+    /// Whether an Escape of this frame was typed at another field than `id`.
+    pub(super) fn escaped_elsewhere(&self, id: Id) -> bool {
+        let escape = |event: &Event| {
+            matches!(
+                event,
+                Event::KeyPress {
+                    key: Key::Escape,
+                    ..
+                }
+            )
+        };
+        self.click
+            .is_some_and(|at| self.target != Some(id) && !self.events[at..].iter().any(escape))
+    }
+
+    pub(super) fn has_text(&self, id: Id, focused: bool) -> bool {
+        let typed = |span: Range<usize>| {
+            self.events[span].iter().any(
+                |event| matches!(event, Event::Text { text } if text.chars().any(|c| !c.is_control())),
+            )
+        };
+        typed(self.before_click(id)) || focused && typed(self.after_click(id))
     }
 
     fn clipboard(&mut self) -> Result<&mut arboard::Clipboard, arboard::Error> {
@@ -89,9 +226,10 @@ impl TextInput {
         }
     }
 
-    /// Apply this frame's events. IME commits go in only with `takes_commit`.
+    /// Apply the events of `span`. IME commits go in only with `takes_commit`.
     pub(super) fn edit(
         &mut self,
+        span: Range<usize>,
         text: &mut String,
         state: &mut TextEdit,
         takes_commit: bool,
@@ -102,7 +240,7 @@ impl TextInput {
         let mut submitted = false;
         // Events must keep their order: select-all followed by typing replaces the
         // selection even when both arrive before a single rendered frame.
-        for index in 0..self.events.len() {
+        for index in span {
             match self.events[index].clone() {
                 Event::Text { text } => {
                     replace(&mut chars, state, &text);

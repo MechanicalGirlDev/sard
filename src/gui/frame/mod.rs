@@ -70,17 +70,27 @@ pub struct Gui {
     active: Option<Id>,
     active_layer: usize,
     focus: Option<Id>,
+    /// The focused field was built unable to take input.
+    focus_idle: bool,
     focus_next: Option<Id>,
+    /// Fields with a draft that a Tab has taken the focus from.
+    tabbed_away: HashSet<Id>,
     /// Frames begun, to tell a field drawn last frame from one that was away.
     frame: u64,
     /// `(frame, time)` at which each number field was last drawn, and last drawn enabled.
     fields_drawn: HashMap<Id, (u64, f32)>,
     fields_enabled: HashMap<Id, (u64, f32)>,
     /// Input fields built this frame / last frame, in build order.
-    tab_stops: Vec<Id>,
-    tab_stops_prev: Vec<Id>,
-    /// Tab (`false`) or Shift+Tab (`true`) pressed this frame and not yet refused.
-    tab_pending: Option<bool>,
+    /// Each with whether it takes input.
+    tab_stops: Vec<(Id, bool)>,
+    tab_stops_prev: Vec<(Id, bool)>,
+    /// Focus that a pending move (Tab or `request_focus`) delivered this frame.
+    /// Input fields seen so far, with the last frame each was built enabled.
+    /// The Tab order, with the fields that have just left it still in their places.
+    tab_order: Vec<(Id, f32)>,
+    /// The window lost keyboard focus this frame or has not had it back.
+    window_away: bool,
+    window_lost: bool,
     /// The field that received focus from Tab this frame.
     tab_arrived: Option<Id>,
     hover_since: Option<(Id, f32)>,
@@ -95,6 +105,9 @@ pub struct Gui {
     pointer_over_popup_prev: bool,
     open: HashMap<Id, bool>,
     open_prev: HashMap<Id, bool>,
+    /// The `open` flags left by the dismissals of this frame, and of the one before.
+    open_kept: HashMap<Id, bool>,
+    open_before: HashMap<Id, bool>,
     modal: Option<Id>,
     modal_policy: ModalPolicy,
     modal_rect: Option<Rect>,
@@ -147,13 +160,17 @@ impl Gui {
             active: None,
             active_layer: LAYER_BASE,
             focus: None,
+            focus_idle: false,
             focus_next: None,
+            tabbed_away: HashSet::new(),
             frame: 0,
             fields_drawn: HashMap::new(),
             fields_enabled: HashMap::new(),
             tab_stops: Vec::new(),
             tab_stops_prev: Vec::new(),
-            tab_pending: None,
+            tab_order: Vec::new(),
+            window_away: false,
+            window_lost: false,
             tab_arrived: None,
             hover_since: None,
             tooltip: None,
@@ -165,6 +182,8 @@ impl Gui {
             pointer_over_popup_prev: false,
             open: HashMap::new(),
             open_prev: HashMap::new(),
+            open_kept: HashMap::new(),
+            open_before: HashMap::new(),
             modal: None,
             modal_policy: ModalPolicy::default(),
             modal_rect: None,
@@ -223,7 +242,7 @@ impl Gui {
         self.modal.is_some()
             || self.modal_blocked_frame
             || self.wants_keyboard
-            || self.focus.is_some()
+            || self.focus.is_some() && !self.focus_idle
     }
 
     /// The widget under the pointer so far this frame (the last one registered wins, so

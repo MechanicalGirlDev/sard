@@ -33,23 +33,36 @@ impl Ui<'_> {
         let style = self.style().clone();
         let ts = TextStyle::MONO;
         let r = self.allocate_response(size, Sense::DRAG, id);
-        let chars: Vec<char> = text.chars().collect();
+        let mut chars: Vec<char> = text.chars().collect();
         let pad = 5.0;
         let inner = r.rect.shrink2(Vec2::new(pad, 0.0));
         // How far the focused field has scrolled to keep its caret in view.
         let scroll_id = id.with("scroll-x");
         let text_x = inner.min.x - self.gui().scalar(scroll_id);
         let enabled = self.enabled();
-        if enabled {
-            self.gui().tab_stop(id, r.rect);
+        // Under a modal or popup a field takes nothing from the keyboard.
+        let takes_keys = enabled && !self.gui().keys_blocked();
+        if self.gui().field_usable(id, enabled) {
+            self.gui().tab_stop(id, r.rect, enabled);
             if self.gui().tab_arrived(id) {
                 self.gui().select_all_text(id, chars.len());
             }
         }
         let mut edit = self.gui().text_edit(id, chars.len());
+        if !enabled {
+            self.gui().idle_focus(id);
+        }
+        // Keys typed before a click that took the focus away are still this field's,
+        // and go in before the pointer moves the caret.
+        let early = Some(self.gui().keys_before_click(id)).filter(|k| takes_keys && !k.is_empty());
+        let left = early.is_some();
+        let (typed, entered) = self.gui().edit_text(id, text, &mut edit, early);
+        if left {
+            chars = text.chars().collect();
+        }
 
         if enabled && (r.pressed || r.dragged || r.drag_released) {
-            self.gui().set_focus(Some(id));
+            self.gui().move_focus(Some(id));
             let origin = self.gui().mouse_press_position(crate::MouseButton::Left).x;
             let mouse = self.gui().mouse().x;
             for (mx, extend) in [(origin, self.gui().key_down(Key::Shift)), (mouse, true)]
@@ -70,13 +83,15 @@ impl Ui<'_> {
                 edit.move_to(best, extend);
             }
         }
-        let focused = self.gui().has_focus(id) && enabled;
-        if focused {
+        let focused = self.gui().has_focus(id) && takes_keys;
+        if focused || left {
             self.gui().use_keyboard();
         }
-        let (changed, submitted) = self.gui().edit_text(id, text, &mut edit, focused);
+        let keys = focused.then(|| self.gui().keys_after_click(id));
+        let (changed, submitted) = self.gui().edit_text(id, text, &mut edit, keys);
+        let (changed, submitted) = (changed || typed, submitted || entered);
         if focused && self.gui().key_pressed(Key::Escape) {
-            self.gui().set_focus(None);
+            self.gui().move_focus(None);
         }
         let chars: Vec<char> = text.chars().collect();
 

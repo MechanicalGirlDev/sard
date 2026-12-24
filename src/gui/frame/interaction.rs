@@ -83,11 +83,31 @@ impl Gui {
 
     /// Give keyboard focus to `id` from the next frame.
     pub fn request_focus(&mut self, id: Id) {
+        if self.focus != Some(id) {
+            // A Tab on its way, and what was typed behind it, meant another field.
+            self.text_input.cancel();
+        }
         self.focus_next = Some(id);
     }
 
-    /// Focus `id` now.
+    /// [`Self::request_focus`] as a field's own doing: a Tab of the same frame goes on
+    /// from it.
+    pub(crate) fn claim_focus(&mut self, id: Id) {
+        self.focus_next = Some(id);
+    }
+
+    /// Focus `id` now. Input still on its way to a field (typed ahead of a Tab, or
+    /// carried over from the last frame) is dropped: it was not meant for `id`.
     pub fn set_focus(&mut self, id: Option<Id>) {
+        if self.focus != id {
+            self.text_input.cancel();
+        }
+        self.focus = id;
+    }
+
+    /// Focus `id` now as a field's own doing (clicked, dragged, closed or left with
+    /// Escape). Unlike [`Self::set_focus`] it leaves the Tabs on their way alone.
+    pub(crate) fn move_focus(&mut self, id: Option<Id>) {
         self.focus = id;
     }
 
