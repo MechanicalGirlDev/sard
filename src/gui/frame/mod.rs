@@ -79,6 +79,8 @@ pub struct Gui {
     /// The focused field was built unable to take input.
     focus_idle: bool,
     focus_next: Option<Id>,
+    /// Fields with a draft that a Tab has taken the focus from.
+    tabbed_away: HashSet<Id>,
     /// Frames begun, to tell a field drawn last frame from one that was away.
     frame: u64,
     /// `(frame, time)` at which each number field was last drawn, and last drawn enabled.
@@ -169,6 +171,7 @@ impl Gui {
             focus: None,
             focus_idle: false,
             focus_next: None,
+            tabbed_away: HashSet::new(),
             frame: 0,
             fields_drawn: HashMap::new(),
             fields_enabled: HashMap::new(),

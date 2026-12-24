@@ -81,8 +81,16 @@ impl Ui<'_> {
     /// focus; Tab moves on without committing. See [`Self::drag_value_edit_with`].
     ///
     /// Input never waits for a field. What is pressed while it is disabled, not drawn or
-    /// in a background window is gone, and a draft that went through any of these is
-    /// applied by a new Enter only.
+    /// in a background window is gone. An Enter or Tab from before such a spell commits
+    /// nothing afterwards. A draft whose field is disabled or not drawn for more than a
+    /// second is dropped without a report.
+    ///
+    /// **A field that commits on losing focus, as this one does, can report `submitted`
+    /// together with `blurred` without any confirming action of the user**: when the
+    /// application opens a modal or calls `set_focus(None)`, or when the draft is left
+    /// after an interruption. Where that matters, as for a target angle, use a field
+    /// that only Enter commits ([`NumberCommit`] with both off), or treat a `blurred`
+    /// report as not confirmed.
     pub fn drag_value_edit(
         &mut self,
         value: &mut f32,
@@ -142,7 +150,13 @@ impl Ui<'_> {
             // What an interruption went through is left for a new Enter to apply, unless
             // leaving the field commits anyway: then it is handed over as any blur, so
             // that a host waiting for the draft to end is told, and told once.
-            let mut held = state >= HELD || edited && interrupted && !commit.on_blur;
+            // Nor may a Tab turn into a commit where it is not one, whatever kept the
+            // field from seeing it: a modal opened with it, or one of the above.
+            let tabbed = !commit.on_tab
+                && edited
+                && (self.gui().tabbed_away(edit_id)
+                    || !focused && self.gui().key_pressed(crate::Key::Tab));
+            let mut held = state >= HELD || tabbed || edited && interrupted && !commit.on_blur;
             let parsed = match buf.trim().parse::<f32>() {
                 Ok(v) if v.is_finite() => Ok(v),
                 Ok(_) => Err(NumberReject::NotFinite),

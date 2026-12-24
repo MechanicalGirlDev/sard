@@ -1054,9 +1054,9 @@ fn a_covering_layer_takes_what_its_opening_frame_holds() -> anyhow::Result<()> {
             }
             drop(form.frame(&[key(Key::Tab), typed("7"), key(Key::Enter)]));
             drop(form.frame(&[]));
-            // A modal takes the focus, and the popup's Tab leaves: a field that leaving
-            // commits is handed over.
-            let left = commit.on_blur && (modal || commit.on_tab);
+            // The layer takes the field's focus, so one that leaving commits is handed
+            // over, unless a Tab came with it that does not commit this field.
+            let left = commit.on_blur && commit.on_tab;
             let below = if left { 5.0 } else { 1.0 };
             anyhow::ensure!(
                 form.top_submitted && form.top_value == 7.0 && form.values[0] == below,
@@ -1886,5 +1886,158 @@ fn an_escape_typed_before_a_click_leaves_the_clicked_draft() -> anyhow::Result<(
     drop(form.frame(&[key(Key::Escape), press(b), release(b)]));
     let draft = form.gui.string(form.ids[1].with("edit")).cloned();
     anyhow::ensure!(draft.as_deref() == Some("9"), "{draft:?}");
+    Ok(())
+}
+
+/// Tab leaves the draft of a default number field uncommitted, whatever interrupts the
+/// field around the key: a later frame must not take it for a plain loss of focus.
+#[test]
+fn a_tab_never_becomes_a_commit_through_an_interruption() -> anyhow::Result<()> {
+    const HOWS: [&str; 8] = [
+        "disabled",
+        "all disabled",
+        "hidden",
+        "all hidden",
+        "modal",
+        "window lost",
+        "popup",
+        "popup flag",
+    ];
+    const TAB_AT: usize = 3;
+    let ctx = WgpuContext::new_blocking(None)?;
+    let mut failed = Vec::new();
+    for how in HOWS {
+        for shift in [false, true] {
+            // The frame the interruption starts in, from three before the Tab to three after.
+            for start in 0..=TAB_AT + 3 {
+                let default = NumberCommit::default();
+                let mut form = Form::new(&ctx, &[default, default]);
+                form.open(0)?;
+                drop(form.frame(&[typed("90")]));
+                let mut committed = false;
+                // Whether the field had lost the focus to the interruption before the Tab.
+                let mut gone_before = false;
+                for t in 0..16 {
+                    let mut events = Vec::new();
+                    if t == start || t == start + 4 {
+                        let on = t == start;
+                        match how {
+                            "disabled" => form.enabled[0] = !on,
+                            "all disabled" => form.set_all(!on, false),
+                            "hidden" => form.hidden[0] = on,
+                            "all hidden" => form.set_all(true, on),
+                            "modal" => form.set_modal(on),
+                            "window lost" => events.push(Event::Focused { focused: !on }),
+                            "popup" => form.popup = on,
+                            _ => form.gui.set_open(Id::new("undrawn popup"), on),
+                        }
+                    }
+                    if t == TAB_AT {
+                        gone_before = committed;
+                        events.push(Event::KeyPress {
+                            key: Key::Tab,
+                            modifiers: Modifiers {
+                                shift,
+                                ..Modifiers::default()
+                            },
+                            handled: false,
+                        });
+                    }
+                    let out = form.frame(&events);
+                    committed |= out[0]
+                        .as_ref()
+                        .is_some_and(|r| r.submitted || r.blurred || r.changed);
+                }
+                if committed && !gone_before {
+                    let offset = start as i32 - TAB_AT as i32;
+                    let key = if shift { "Shift+Tab" } else { "Tab" };
+                    failed.push(format!("{how} {key} {offset:+}"));
+                }
+            }
+        }
+    }
+    anyhow::ensure!(
+        failed.is_empty(),
+        "{} committed: {}",
+        failed.len(),
+        failed.join("; ")
+    );
+    Ok(())
+}
+
+/// Keys a field consumes on its way out still count as the GUI's keyboard input.
+#[test]
+fn keys_before_a_click_away_still_claim_the_keyboard() -> anyhow::Result<()> {
+    let ctx = WgpuContext::new_blocking(None)?;
+    let mut form = Form::new(&ctx, &[]);
+    form.open(0)?;
+    let away = Vec2::new(390.0, 290.0);
+    drop(form.frame(&[typed("a"), press(away), release(away)]));
+    anyhow::ensure!(form.text == "a", "{}", form.text);
+    anyhow::ensure!(form.gui.wants_keyboard());
+    Ok(())
+}
+
+/// The Tab note belongs to the draft that was tabbed away from, and to nothing else.
+#[test]
+fn a_tab_note_holds_only_the_draft_it_left() -> anyhow::Result<()> {
+    let ctx = WgpuContext::new_blocking(None)?;
+    let commit = NumberCommit::default();
+    let away = Vec2::new(390.0, 290.0);
+    let click_away = |form: &mut Form| {
+        drop(form.frame(&[press(away), release(away)]));
+        drop(form.frame(&[]));
+    };
+    let shift_tab = Event::KeyPress {
+        key: Key::Tab,
+        modifiers: Modifiers {
+            shift: true,
+            ..Modifiers::default()
+        },
+        handled: false,
+    };
+
+    // A Tab with nowhere else to go leaves nothing.
+    let mut form = Form::new(&ctx, &[commit]);
+    form.hidden[1] = true;
+    form.open(0)?;
+    drop(form.frame(&[typed("5")]));
+    drop(form.frame(&[key(Key::Tab)]));
+    drop(form.frame(&[]));
+    click_away(&mut form);
+    anyhow::ensure!(form.values[0] == 5.0, "nowhere to go: {:?}", form.values);
+
+    // Nor does a Tab from a field that had no draft: it keeps the focus after a long
+    // spell disabled has dropped its draft.
+    let mut form = Form::new(&ctx, &[commit, commit]);
+    form.open(0)?;
+    form.enabled[0] = false;
+    for _ in 0..80 {
+        drop(form.frame(&[]));
+    }
+    form.enabled[0] = true;
+    drop(form.frame(&[]));
+    drop(form.frame(&[key(Key::Tab)]));
+    drop(form.frame(&[]));
+    form.open(0)?;
+    drop(form.frame(&[typed("5")]));
+    click_away(&mut form);
+    anyhow::ensure!(form.values[0] == 5.0, "no draft: {:?}", form.values);
+
+    // Escape ends the draft that a Tab left; the next one commits as usual.
+    let mut form = Form::new(&ctx, &[commit, commit]);
+    form.hidden[2] = true;
+    form.open(0)?;
+    drop(form.frame(&[typed("5")]));
+    drop(form.frame(&[key(Key::Tab)]));
+    drop(form.frame(&[]));
+    drop(form.frame(&[shift_tab]));
+    drop(form.frame(&[]));
+    drop(form.frame(&[key(Key::Escape)]));
+    drop(form.frame(&[]));
+    form.open(0)?;
+    drop(form.frame(&[typed("7")]));
+    click_away(&mut form);
+    anyhow::ensure!(form.values[0] == 7.0, "after Escape: {:?}", form.values);
     Ok(())
 }

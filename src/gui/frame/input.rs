@@ -202,13 +202,19 @@ impl Gui {
             let Some(to) = self.next_tab_stop(from, backward) else {
                 break;
             };
+            // Noted here, not by the field: it may not be built, or not take input.
+            if let Some(left) = from.filter(|&left| left != to) {
+                if self.strings.contains_key(&left) {
+                    let _ = self.tabbed_away.insert(left);
+                }
+            }
             self.text_input.push(to, values);
             from = Some(to);
         }
         // A value does not outlast a frame in which its field takes no input.
         let stops = &self.tab_stops_prev;
         self.text_input
-            .drop_values(|id| id.is_some_and(|id| stops.contains(&(id, true))));
+            .drop_queued(|id| stops.contains(&(id, true)));
         self.text_input.update(events);
         self.text_input.belongs_to(held_focus);
         if uncovered {
@@ -363,6 +369,11 @@ impl Gui {
         self.focus == Some(id)
             && self.text_input.tab_follows()
             && self.tab_stops_prev.iter().any(|&(stop, _)| stop != id)
+    }
+
+    /// Whether a Tab has left the draft of the field `id`, built or not at the time.
+    pub(crate) fn tabbed_away(&self, id: Id) -> bool {
+        self.tabbed_away.contains(&id)
     }
 
     /// Keep focus where it is (the focused field refuses to be left).
