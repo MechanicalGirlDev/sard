@@ -33,7 +33,7 @@ impl Ui<'_> {
         let style = self.style().clone();
         let ts = TextStyle::MONO;
         let r = self.allocate_response(size, Sense::DRAG, id);
-        let chars: Vec<char> = text.chars().collect();
+        let mut chars: Vec<char> = text.chars().collect();
         let pad = 5.0;
         let inner = r.rect.shrink2(Vec2::new(pad, 0.0));
         // How far the focused field has scrolled to keep its caret in view.
@@ -49,6 +49,17 @@ impl Ui<'_> {
             }
         }
         let mut edit = self.gui().text_edit(id, chars.len());
+        if !enabled {
+            self.gui().idle_focus(id);
+        }
+        // Keys typed before a click that took the focus away are still this field's,
+        // and go in before the pointer moves the caret.
+        let early = Some(self.gui().keys_before_click(id)).filter(|k| takes_keys && !k.is_empty());
+        let left = early.is_some();
+        let (typed, entered) = self.gui().edit_text(id, text, &mut edit, early);
+        if left {
+            chars = text.chars().collect();
+        }
 
         if enabled && (r.pressed || r.dragged || r.drag_released) {
             self.gui().move_focus(Some(id));
@@ -73,10 +84,12 @@ impl Ui<'_> {
             }
         }
         let focused = self.gui().has_focus(id) && takes_keys;
-        if focused {
+        if focused || left {
             self.gui().use_keyboard();
         }
-        let (changed, submitted) = self.gui().edit_text(id, text, &mut edit, focused);
+        let keys = focused.then(|| self.gui().keys_after_click(id));
+        let (changed, submitted) = self.gui().edit_text(id, text, &mut edit, keys);
+        let (changed, submitted) = (changed || typed, submitted || entered);
         if focused && self.gui().key_pressed(Key::Escape) {
             self.gui().move_focus(None);
         }

@@ -70,6 +70,8 @@ pub struct Gui {
     active: Option<Id>,
     active_layer: usize,
     focus: Option<Id>,
+    /// The focused field was built unable to take input.
+    focus_idle: bool,
     focus_next: Option<Id>,
     /// Frames begun, to tell a field drawn last frame from one that was away.
     frame: u64,
@@ -156,6 +158,7 @@ impl Gui {
             active: None,
             active_layer: LAYER_BASE,
             focus: None,
+            focus_idle: false,
             focus_next: None,
             frame: 0,
             fields_drawn: HashMap::new(),
@@ -236,7 +239,7 @@ impl Gui {
         self.modal.is_some()
             || self.modal_blocked_frame
             || self.wants_keyboard
-            || self.focus.is_some()
+            || self.focus.is_some() && !self.focus_idle
     }
 
     /// The widget under the pointer so far this frame (the last one registered wins, so

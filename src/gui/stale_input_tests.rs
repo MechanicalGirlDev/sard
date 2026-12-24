@@ -989,6 +989,12 @@ fn a_typed_value_never_lands_in_another_field() -> anyhow::Result<()> {
                             events.push(key(Key::Enter));
                             user = None;
                         }
+                        // A click on the text field, with keys before and after it.
+                        7 if calm => {
+                            events.extend([press(text), release(text)]);
+                            user = Some(2);
+                            typed_here = false;
+                        }
                         _ => break,
                     }
                 }
@@ -1346,6 +1352,10 @@ fn random_sequences_submit_only_from_a_current_enter() -> anyhow::Result<()> {
                                 events.push(next);
                             }
                         }
+                        // Keys and a click in one frame.
+                        if random.below(3) == 0 {
+                            events.extend([press(at), release(at)]);
+                        }
                     }
                 }
             }
@@ -1533,5 +1543,348 @@ fn a_tab_from_before_an_interruption_is_not_a_confirmation() -> anyhow::Result<(
         };
         anyhow::ensure!(seen == want, "{commit:?}: {seen:?}");
     }
+    Ok(())
+}
+
+#[test]
+fn what_was_typed_behind_a_tab_is_lost_with_the_window_in_the_same_frame() -> anyhow::Result<()> {
+    let ctx = WgpuContext::new_blocking(None)?;
+    let mut form = Form::new(&ctx, &[ENTER_ONLY, ENTER_ONLY]);
+    form.open(0)?;
+    let lost = Event::Focused { focused: false };
+    let mut seen = reports(
+        &mut form,
+        &[key(Key::Tab), typed("5"), key(Key::Enter), lost],
+    );
+    seen.extend(reports(&mut form, &[Event::Focused { focused: true }]));
+    for _ in 0..3 {
+        seen.extend(reports(&mut form, &[]));
+    }
+    anyhow::ensure!(
+        seen.is_empty() && form.values == [1.0, 1.0],
+        "{seen:?} {:?}",
+        form.values
+    );
+    Ok(())
+}
+
+/// A form whose second field holds the draft "9", with the focus on the first.
+fn two_drafts(ctx: &WgpuContext) -> anyhow::Result<(Form, Vec2, Vec2)> {
+    let mut form = Form::new(ctx, &[ENTER_ONLY, ENTER_ONLY]);
+    let (a, b) = (form.center(0)?, form.center(1)?);
+    form.open(1)?;
+    drop(form.frame(&[typed("9")]));
+    form.open(0)?;
+    Ok((form, a, b))
+}
+
+#[test]
+fn keys_typed_before_a_click_stay_with_the_field_that_had_them() -> anyhow::Result<()> {
+    let ctx = WgpuContext::new_blocking(None)?;
+    // Typed, then clicked away, in one frame: the clicked draft is untouched.
+    let (mut form, _, b) = two_drafts(&ctx)?;
+    drop(form.frame(&[typed("5"), press(b), release(b)]));
+    drop(form.frame(&[]));
+    let seen = reports(&mut form, &[key(Key::Enter)]);
+    anyhow::ensure!(seen == [(1, 9.0, false)], "{seen:?}");
+
+    // Enter, then clicked away: the Enter is the first field's alone.
+    let (mut form, _, b) = two_drafts(&ctx)?;
+    drop(form.frame(&[typed("7")]));
+    let mut seen = reports(&mut form, &[key(Key::Enter), press(b), release(b)]);
+    for _ in 0..3 {
+        seen.extend(reports(&mut form, &[]));
+    }
+    anyhow::ensure!(
+        seen == [(0, 7.0, false)] && form.values == [7.0, 1.0],
+        "{seen:?} {:?}",
+        form.values
+    );
+
+    // The same towards a field built before the one that had the keys.
+    let mut form = Form::new(&ctx, &[ENTER_ONLY]);
+    let a = form.center(0)?;
+    form.open(1)?;
+    drop(form.frame(&[typed("x"), press(a), release(a)]));
+    drop(form.frame(&[]));
+    anyhow::ensure!(form.text == "x", "{:?}", form.text);
+
+    // A click on the field itself comes after what was typed: the caret is not moved
+    // under it.
+    let mut form = Form::new(&ctx, &[ENTER_ONLY]);
+    form.text = "abc".into();
+    form.open(1)?;
+    drop(form.frame(&[key(Key::End)]));
+    let rect = form.frame(&[])[1]
+        .as_ref()
+        .map(|r| r.response.rect)
+        .ok_or_else(|| anyhow::anyhow!("no field"))?;
+    let start = Vec2::new(rect.min.x + 5.0, rect.center().y);
+    let end = Vec2::new(rect.max.x - 5.0, rect.center().y);
+    for _ in 0..40 {
+        drop(form.frame(&[]));
+    }
+    drop(form.frame(&[typed("d"), press(start), release(start)]));
+    drop(form.frame(&[typed("0")]));
+    anyhow::ensure!(form.text == "0abcd", "{:?}", form.text);
+    for _ in 0..40 {
+        drop(form.frame(&[]));
+    }
+    drop(form.frame(&[key(Key::End)]));
+    drop(form.frame(&[typed("e"), press(end), release(end)]));
+    drop(form.frame(&[typed("1")]));
+    anyhow::ensure!(form.text == "0abcde1", "{:?}", form.text);
+    Ok(())
+}
+
+#[test]
+fn what_a_click_overrides_reaches_no_field() -> anyhow::Result<()> {
+    let ctx = WgpuContext::new_blocking(None)?;
+    for split in [false, true] {
+        let (mut form, _, b) = two_drafts(&ctx)?;
+        let click = [typed("5"), press(b), release(b)];
+        if split {
+            drop(form.frame(&[key(Key::Tab)]));
+            drop(form.frame(&click));
+        } else {
+            let mut events = vec![key(Key::Tab)];
+            events.extend(click);
+            drop(form.frame(&events));
+        }
+        for _ in 0..3 {
+            drop(form.frame(&[]));
+        }
+        let drafts: Vec<_> = form
+            .ids
+            .iter()
+            .map(|id| form.gui.string(id.with("edit")).cloned())
+            .collect();
+        anyhow::ensure!(
+            drafts[1].as_deref() == Some("9") && drafts[0].as_deref().is_none_or(|d| d == "1.0"),
+            "split {split}: {drafts:?}"
+        );
+        anyhow::ensure!(form.text.is_empty(), "split {split}: {:?}", form.text);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_focus_set_while_building_does_not_take_this_frames_keys() -> anyhow::Result<()> {
+    let ctx = WgpuContext::new_blocking(None)?;
+    let mut gui = Gui::new(&ctx, wgpu::TextureFormat::Rgba8Unorm);
+    let (a, b) = (Id::new("a"), Id::new("b"));
+    let (mut left, mut right) = (String::new(), String::new());
+    let size = Vec2::new(80.0, 22.0);
+    gui.set_focus(Some(a));
+    gui.begin_frame(&[typed("x"), key(Key::Enter)], 400, 300, 0.016);
+    let mut ui = gui.root();
+    anyhow::ensure!(ui.text_input_sized(a, &mut left, size).submitted);
+    ui.gui().set_focus(Some(b));
+    anyhow::ensure!(!ui.text_input_sized(b, &mut right, size).submitted);
+    anyhow::ensure!(left == "x" && right.is_empty(), "{left:?} {right:?}");
+    Ok(())
+}
+
+#[test]
+fn a_number_in_an_unfocused_window_can_be_dragged() -> anyhow::Result<()> {
+    let ctx = WgpuContext::new_blocking(None)?;
+    let mut form = Form::new(&ctx, &[BOTH]);
+    let from = form.center(0)?;
+    drop(form.frame(&[Event::Focused { focused: false }]));
+    drop(form.frame(&[]));
+    drop(form.frame(&[press(from)]));
+    drop(form.frame(&[motion(from + Vec2::new(50.0, 0.0))]));
+    anyhow::ensure!(form.values == [6.0], "{:?}", form.values);
+    Ok(())
+}
+
+#[test]
+fn a_focused_field_that_takes_no_input_leaves_the_keyboard_alone() -> anyhow::Result<()> {
+    let ctx = WgpuContext::new_blocking(None)?;
+    for field in [0, 1] {
+        let mut form = Form::new(&ctx, &[ENTER_ONLY]);
+        form.open(field)?;
+        anyhow::ensure!(form.gui.wants_keyboard(), "{field}: open");
+        form.set_all(false, false);
+        for lasting in [1, 200] {
+            for _ in 0..lasting {
+                drop(form.frame(&[]));
+            }
+            anyhow::ensure!(!form.gui.wants_keyboard(), "{field}: disabled {lasting}");
+        }
+        form.set_all(true, false);
+        drop(form.frame(&[]));
+        anyhow::ensure!(
+            form.gui.wants_keyboard() == (field == 1),
+            "{field}: enabled again after the draft is gone"
+        );
+    }
+    // The Escape that discards a disabled draft is the field's, not also a shortcut.
+    let mut form = Form::new(&ctx, &[ENTER_ONLY]);
+    form.open(0)?;
+    form.set_all(false, false);
+    drop(form.frame(&[key(Key::Escape)]));
+    anyhow::ensure!(form.gui.wants_keyboard());
+    Ok(())
+}
+
+#[test]
+fn a_number_field_reports_that_tab_opened_it() -> anyhow::Result<()> {
+    let ctx = WgpuContext::new_blocking(None)?;
+    let mut form = Form::new(&ctx, &[BOTH, BOTH]);
+    form.open(0)?;
+    drop(form.frame(&[key(Key::Tab)]));
+    form.gui.begin_frame(&[], 400, 300, 0.016);
+    let ids = form.ids.clone();
+    anyhow::ensure!(form.gui.number_field_opened_by_tab(ids[1]));
+    anyhow::ensure!(!form.gui.number_field_opened_by_tab(ids[0]));
+    Ok(())
+}
+
+#[test]
+fn asking_for_the_focus_a_field_has_keeps_the_tab_on_its_way() -> anyhow::Result<()> {
+    let ctx = WgpuContext::new_blocking(None)?;
+    let mut form = Form::new(&ctx, &[ENTER_ONLY, ENTER_ONLY]);
+    form.open(0)?;
+    drop(form.frame(&[key(Key::Tab)]));
+    form.gui.request_focus(form.ids[0].with("edit"));
+    drop(form.frame(&[]));
+    anyhow::ensure!(form.gui.has_focus(form.ids[1].with("edit")));
+    Ok(())
+}
+
+/// A field hidden for longer than its bookkeeping lasts still has its draft held.
+#[test]
+fn a_draft_hidden_for_long_is_not_confirmed_by_the_next_tab() -> anyhow::Result<()> {
+    let ctx = WgpuContext::new_blocking(None)?;
+    let mut form = Form::new(&ctx, &[BLUR_ONLY_WITH_ENTER_TAB, BOTH]);
+    form.open(0)?;
+    drop(form.frame(&[typed("5")]));
+    form.hidden[0] = true;
+    for _ in 0..200 {
+        drop(form.frame(&[]));
+    }
+    form.hidden[0] = false;
+    drop(form.frame(&[]));
+    drop(form.frame(&[]));
+    let mut seen = reports(&mut form, &[key(Key::Tab)]);
+    for _ in 0..3 {
+        seen.extend(reports(&mut form, &[]));
+    }
+    anyhow::ensure!(seen.is_empty() && form.values[0] == 1.0, "{seen:?}");
+    Ok(())
+}
+
+#[test]
+fn an_enter_typed_under_a_cover_does_not_act_when_the_same_frame_clicks_it_away(
+) -> anyhow::Result<()> {
+    let ctx = WgpuContext::new_blocking(None)?;
+    for drawn in [false, true] {
+        let mut form = Form::new(&ctx, &[ENTER_ONLY]);
+        form.open(0)?;
+        drop(form.frame(&[typed("5")]));
+        form.popup = true;
+        form.gui.set_open(Id::new("popup"), true);
+        if drawn {
+            drop(form.frame(&[]));
+        }
+        let away = Vec2::new(390.0, 290.0);
+        // Still open as this frame begins: the click in it closes it.
+        let mut seen = reports(&mut form, &[key(Key::Enter), press(away), release(away)]);
+        form.popup = false;
+        for _ in 0..3 {
+            seen.extend(reports(&mut form, &[]));
+        }
+        anyhow::ensure!(
+            seen.is_empty() && form.values[0] == 1.0,
+            "{drawn}: {seen:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn the_shown_text_typed_again_before_a_click_away_is_still_an_entry() -> anyhow::Result<()> {
+    let ctx = WgpuContext::new_blocking(None)?;
+    let mut form = Form::new(&ctx, &[BOTH]);
+    form.open(0)?;
+    let away = Vec2::new(390.0, 290.0);
+    let seen = reports(&mut form, &[typed("1.0"), press(away), release(away)]);
+    anyhow::ensure!(seen == [(0, 1.0, true)], "{seen:?}");
+    Ok(())
+}
+
+#[test]
+fn a_click_inside_a_popup_keeps_what_was_typed_there() -> anyhow::Result<()> {
+    let ctx = WgpuContext::new_blocking(None)?;
+    let mut form = Form::new(&ctx, &[ENTER_ONLY]);
+    form.popup = true;
+    form.gui.set_open(Id::new("popup"), true);
+    drop(form.frame(&[]));
+    form.gui.set_focus(Some(Id::new("top text")));
+    drop(form.frame(&[]));
+    let inside = Vec2::new(205.0, 195.0);
+    drop(form.frame(&[typed("a"), press(inside), release(inside)]));
+    anyhow::ensure!(form.top_text == "a", "{:?}", form.top_text);
+    Ok(())
+}
+
+#[test]
+fn what_is_typed_between_two_clicks_reaches_no_field() -> anyhow::Result<()> {
+    let ctx = WgpuContext::new_blocking(None)?;
+    let mut form = Form::new(&ctx, &[ENTER_ONLY]);
+    let (number, text) = (form.center(0)?, form.center(1)?);
+    form.open(1)?;
+    drop(form.frame(&[
+        press(number),
+        release(number),
+        typed("7"),
+        press(text),
+        release(text),
+    ]));
+    drop(form.frame(&[]));
+    anyhow::ensure!(form.text.is_empty(), "{:?}", form.text);
+    Ok(())
+}
+
+#[test]
+fn a_queued_field_gets_nothing_from_the_frame_the_window_is_lost_in() -> anyhow::Result<()> {
+    let ctx = WgpuContext::new_blocking(None)?;
+    let mut form = Form::new(&ctx, &[ENTER_ONLY, ENTER_ONLY, ENTER_ONLY]);
+    form.open(0)?;
+    drop(form.frame(&[key(Key::Tab), key(Key::Tab)]));
+    drop(form.frame(&[typed("5"), Event::Focused { focused: false }]));
+    for _ in 0..3 {
+        drop(form.frame(&[]));
+    }
+    let draft = form.gui.string(form.ids[2].with("edit")).cloned();
+    anyhow::ensure!(draft.as_deref() != Some("5"), "{draft:?}");
+    Ok(())
+}
+
+/// The mark left by a disabled field does not outlast its frame.
+#[test]
+fn a_focus_of_the_applications_own_claims_the_keyboard_after_a_disabled_field() -> anyhow::Result<()>
+{
+    let ctx = WgpuContext::new_blocking(None)?;
+    let mut form = Form::new(&ctx, &[ENTER_ONLY]);
+    form.open(1)?;
+    form.set_all(false, false);
+    drop(form.frame(&[]));
+    anyhow::ensure!(!form.gui.wants_keyboard());
+    form.set_all(true, false);
+    form.gui.set_focus(Some(Id::new("viewport")));
+    drop(form.frame(&[]));
+    anyhow::ensure!(form.gui.wants_keyboard());
+    Ok(())
+}
+
+#[test]
+fn an_escape_typed_before_a_click_leaves_the_clicked_draft() -> anyhow::Result<()> {
+    let ctx = WgpuContext::new_blocking(None)?;
+    let (mut form, _, b) = two_drafts(&ctx)?;
+    drop(form.frame(&[key(Key::Escape), press(b), release(b)]));
+    let draft = form.gui.string(form.ids[1].with("edit")).cloned();
+    anyhow::ensure!(draft.as_deref() == Some("9"), "{draft:?}");
     Ok(())
 }
