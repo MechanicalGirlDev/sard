@@ -413,6 +413,90 @@ fn a_click_keeps_what_the_same_frame_typed_after_tab() -> anyhow::Result<()> {
     Ok(())
 }
 
+fn motion(to: Vec2) -> Event {
+    Event::MouseMotion {
+        position: to.into(),
+        delta: (30.0, 0.0),
+        modifiers: Modifiers::default(),
+        handled: false,
+    }
+}
+
+#[test]
+fn a_press_in_the_return_frame_starts_a_drag() -> anyhow::Result<()> {
+    let ctx = WgpuContext::new_blocking(None)?;
+    for how in [Interruption::Disabled, Interruption::Hidden] {
+        for commit in [NumberCommit::default(), ENTER_ONLY] {
+            for lasting in [1, 2, 100] {
+                let mut form = Form::new(&ctx, &[commit]);
+                let from = form.center(0)?;
+                // A drag that the interruption cuts off, then a new press on return.
+                drop(form.frame(&[press(from - Vec2::new(10.0, 0.0))]));
+                match how {
+                    Interruption::Hidden => form.set_all(true, true),
+                    _ => form.set_all(false, false),
+                }
+                for _ in 0..lasting {
+                    drop(form.frame(&[release(from)]));
+                }
+                form.set_all(true, false);
+                drag(&mut form, 0, from, commit)
+                    .map_err(|e| anyhow::anyhow!("{how:?} {lasting} {commit:?}: {e}"))?;
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_cut_off_drag_edits_nothing_in_the_return_frame() -> anyhow::Result<()> {
+    let ctx = WgpuContext::new_blocking(None)?;
+    for how in [Interruption::Disabled, Interruption::Hidden] {
+        for commit in [NumberCommit::default(), ENTER_ONLY] {
+            for released in [false, true] {
+                let mut form = Form::new(&ctx, &[commit]);
+                let from = form.center(0)?;
+                drop(form.frame(&[press(from)]));
+                match how {
+                    Interruption::Hidden => form.set_all(true, true),
+                    _ => form.set_all(false, false),
+                }
+                drop(form.frame(&[]));
+                form.set_all(true, false);
+                // The button was held all along; it moves as the field comes back.
+                let to = from + Vec2::new(30.0, 0.0);
+                let mut events = vec![motion(to)];
+                if released {
+                    events.push(release(to));
+                }
+                drop(form.frame(&events));
+                drop(form.frame(&[release(to)]));
+                let submitted = form.submitted(&[key(Key::Enter)]);
+                anyhow::ensure!(
+                    form.values[0] == 1.0 && submitted.is_empty(),
+                    "{how:?} released {released} {commit:?}: {:?} {submitted:?}",
+                    form.values
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Press on number `field`, move and release: the value follows, at once or on Enter.
+fn drag(form: &mut Form, field: usize, from: Vec2, commit: NumberCommit) -> anyhow::Result<()> {
+    let to = from + Vec2::new(30.0, 0.0);
+    drop(form.frame(&[press(from)]));
+    drop(form.frame(&[motion(to)]));
+    drop(form.frame(&[release(to)]));
+    if commit == ENTER_ONLY {
+        anyhow::ensure!(form.values[field] == 1.0, "before Enter: {:?}", form.values);
+        anyhow::ensure!(form.submitted(&[key(Key::Enter)]) == [field], "no submit");
+    }
+    anyhow::ensure!(form.values[field] == 4.0, "{:?}", form.values);
+    Ok(())
+}
+
 /// After any history: end every interruption in one frame and act in that same frame.
 /// Nothing of what that frame holds may be lost.
 fn input_of_a_return_frame_arrives(
@@ -420,7 +504,7 @@ fn input_of_a_return_frame_arrives(
     random: &mut Random,
     window_focused: bool,
     centers: &[Vec2],
-) -> anyhow::Result<()> {
+) -> anyhow::Result<bool> {
     // Let the last click and any drag run out; the fields stay as they were left.
     drop(form.frame(&[release(Vec2::new(390.0, 290.0))]));
     for _ in 0..30 {
@@ -430,6 +514,30 @@ fn input_of_a_return_frame_arrives(
     let mut events = Vec::new();
     if !window_focused {
         events.push(Event::Focused { focused: true });
+    }
+    if random.one_in(3) {
+        let field = usize::from(random.one_in(2));
+        let commit = form.commits[field];
+        form.values[field] = 1.0;
+        let from = centers[field];
+        let to = from + Vec2::new(30.0, 0.0);
+        events.push(press(from));
+        let typing = form.frame(&events)[field]
+            .as_ref()
+            .is_some_and(|r| r.response.id != form.ids[field]);
+        // A kept draft makes this a selection in its text, not a drag.
+        if typing {
+            drop(form.frame(&[release(from)]));
+            return Ok(false);
+        }
+        drop(form.frame(&[motion(to)]));
+        drop(form.frame(&[release(to)]));
+        if commit == ENTER_ONLY {
+            let submitted = form.submitted(&[key(Key::Enter)]);
+            anyhow::ensure!(submitted == [field], "drag: {submitted:?}");
+        }
+        anyhow::ensure!(form.values[field] == 4.0, "drag: {:?}", form.values);
+        return Ok(true);
     }
     let text = centers[2];
     events.extend([press(text), release(text)]);
@@ -459,7 +567,7 @@ fn input_of_a_return_frame_arrives(
             form.values
         );
     }
-    Ok(())
+    Ok(false)
 }
 
 /// xorshift64.
@@ -487,6 +595,7 @@ fn random_sequences_submit_only_from_a_current_enter() -> anyhow::Result<()> {
     let mut random = Random(0x2545_f491_4f6c_dd1d);
     let mut seen = 0_usize;
     let mut returns = Random(0x9e37_79b9_7f4a_7c15);
+    let mut drags = 0_usize;
     for run in 0..300 {
         let number = NumberCommit {
             on_tab: random.one_in(2),
@@ -503,16 +612,25 @@ fn random_sequences_submit_only_from_a_current_enter() -> anyhow::Result<()> {
         // Whether the field's draft may still be applied by leaving it.
         let mut fresh = [false; FIELDS];
         let mut script = Vec::new();
+        // Whether the button went down since the field's last interruption.
+        let mut pressed_since = [false; FIELDS];
         for frame in 0..80 {
             if returns.one_in(20) {
-                input_of_a_return_frame_arrives(&mut form, &mut returns, focused_window, &centers)
-                    .map_err(|error| {
-                        let tail = script[script.len().saturating_sub(8)..].join("\n");
-                        anyhow::anyhow!("run {run} frame {frame} {number:?}: {error}\n{tail}")
-                    })?;
+                let dragged = input_of_a_return_frame_arrives(
+                    &mut form,
+                    &mut returns,
+                    focused_window,
+                    &centers,
+                )
+                .map_err(|error| {
+                    let tail = script[script.len().saturating_sub(8)..].join("\n");
+                    anyhow::anyhow!("run {run} frame {frame} {number:?}: {error}\n{tail}")
+                })?;
+                drags += usize::from(dragged);
                 focused_window = true;
                 behind_tab = false;
                 fresh = [false; FIELDS];
+                pressed_since = [false; FIELDS];
             }
             for i in 0..FIELDS {
                 if random.one_in(if form.enabled[i] { 12 } else { 2 }) {
@@ -538,6 +656,7 @@ fn random_sequences_submit_only_from_a_current_enter() -> anyhow::Result<()> {
                     1 => events.push(press(at)),
                     2 => events.push(release(at + Vec2::new(30.0, 0.0))),
                     3 => events.extend([press(Vec2::new(390.0, 290.0))]),
+                    4 => events.push(motion(at + Vec2::new(30.0, 0.0))),
                     _ => {
                         for _ in 0..random.below(4) {
                             let next = match random.below(5) {
@@ -569,15 +688,19 @@ fn random_sequences_submit_only_from_a_current_enter() -> anyhow::Result<()> {
                         Event::KeyPress { key, .. } => format!("{key:?}"),
                         Event::MousePress { position, .. } => format!("down{position:?}"),
                         Event::MouseRelease { .. } => "up".to_owned(),
+                        Event::MouseMotion { position, .. } => format!("move{position:?}"),
                         Event::Focused { focused } => format!("window {focused}"),
                         _ => "text".to_owned(),
                     })
                     .collect::<Vec<_>>()
                     .join(" ")
             ));
+            let press = events.iter().any(|e| matches!(e, Event::MousePress { .. }));
+            let before = form.values.clone();
             let responses = form.frame(&events);
             for i in 0..FIELDS {
                 let interrupted = !form.enabled[i] || form.hidden[i] || !focused_window || lost;
+                pressed_since[i] = !interrupted && (pressed_since[i] || press);
                 if interrupted {
                     fresh[i] = false;
                 } else if text {
@@ -586,6 +709,14 @@ fn random_sequences_submit_only_from_a_current_enter() -> anyhow::Result<()> {
                 let Some(response) = &responses[i] else {
                     continue;
                 };
+                // Without a submit only a drag changes a value.
+                if i < before.len() && form.values[i] != before[i] && !response.submitted {
+                    anyhow::ensure!(
+                        pressed_since[i],
+                        "run {run} field {i} {number:?} dragged by an old press:\n{}",
+                        script[script.len().saturating_sub(8)..].join("\n")
+                    );
+                }
                 if !response.submitted {
                     continue;
                 }
@@ -609,6 +740,7 @@ fn random_sequences_submit_only_from_a_current_enter() -> anyhow::Result<()> {
                 !lost && tab.is_some_and(|at| events[at..].iter().any(|e| is(e, Key::Enter)));
         }
     }
+    anyhow::ensure!(drags > 50, "hardly any drag was tried: {drags}");
     anyhow::ensure!(seen > 100, "the sequences hardly ever submit: {seen}");
     Ok(())
 }

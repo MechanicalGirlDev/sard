@@ -224,14 +224,16 @@ impl Ui<'_> {
                 blurred,
             };
         }
+        // A drag does not go on through a spell in which the field could not be used. The
+        // old capture goes before this frame's input is read, so that it moves nothing,
+        // while a press made now takes a new one.
+        if interrupted && self.gui().is_active(id) {
+            self.gui().clear_active();
+        }
         let r = self.allocate_response(size, Sense::DRAG, id);
         let enabled = self.enabled();
         if enabled {
             self.gui().tab_stop(edit_id, r.rect);
-        }
-        // A drag does not go on through a spell in which the field could not be used.
-        if interrupted && self.gui().is_active(id) {
-            self.gui().clear_active();
         }
         if r.pressed {
             self.gui().set_scalar(id.with("start_value"), *value);
