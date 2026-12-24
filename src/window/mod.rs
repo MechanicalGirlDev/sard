@@ -391,13 +391,13 @@ where
             } => {
                 let pressed = matches!(key_event.state, winit::event::ElementState::Pressed);
                 if let Some(key) = Key::from_winit(&key_event.logical_key) {
-                    if pressed {
+                    if pressed && !is_repeated_enter(key, key_event.repeat) {
                         self.events.push(Event::KeyPress {
                             key,
                             modifiers,
                             handled: false,
                         });
-                    } else {
+                    } else if !pressed {
                         self.events.push(Event::KeyRelease {
                             key,
                             modifiers,
@@ -537,8 +537,23 @@ pub fn screen_target<'a>(input: &'a FrameInput<'a>) -> RenderTarget<'a> {
     )
 }
 
+/// A held Enter is one press: auto-repeat must not submit, or submit again the field
+/// that the focus or an interruption has brought under it.
+fn is_repeated_enter(key: Key, repeat: bool) -> bool {
+    repeat && key == Key::Enter
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_enter_does_not_repeat() {
+        use super::{is_repeated_enter, Key};
+        assert!(is_repeated_enter(Key::Enter, true));
+        assert!(!is_repeated_enter(Key::Enter, false));
+        assert!(!is_repeated_enter(Key::Backspace, true));
+        assert!(!is_repeated_enter(Key::Left, true));
+    }
+
     use super::*;
 
     #[test]
