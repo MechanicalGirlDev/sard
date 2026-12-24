@@ -60,7 +60,7 @@ impl TextInput {
                     if !self.queue.is_empty() {
                         self.events.clear();
                     }
-                    self.drop_values(|_| false);
+                    self.drop_waiting();
                 }
                 // What was typed behind a Tab, or between two clicks, goes nowhere.
                 Event::MousePress {
@@ -157,18 +157,21 @@ impl TextInput {
         self.queue.clear();
     }
 
-    /// Forget waiting values unless `keep` holds for their field (`None` for a Tab
-    /// without one yet). The Tabs stay: the focus still goes where the user sent it.
-    pub(super) fn drop_values(&mut self, keep: impl Fn(Option<Id>) -> bool) {
+    /// Forget the values waiting for a field unless `keep` holds for it. The Tabs
+    /// stay: the focus still goes where the user sent it.
+    pub(super) fn drop_queued(&mut self, keep: impl Fn(Id) -> bool) {
         for (id, values) in &mut self.queue {
-            if !keep(Some(*id)) {
+            if !keep(*id) {
                 values.clear();
             }
         }
+    }
+
+    /// Forget all waiting values, those behind a Tab without a field yet included.
+    pub(super) fn drop_waiting(&mut self) {
+        self.drop_queued(|_| false);
         for (_, values) in &mut self.tabs {
-            if !keep(None) {
-                values.clear();
-            }
+            values.clear();
         }
     }
 

@@ -180,9 +180,11 @@ impl Gui {
 
     /// Set string state.
     pub fn set_string(&mut self, id: Id, value: Option<String>) {
-        match value {
-            Some(v) => drop(self.strings.insert(id, v)),
-            None => drop(self.strings.remove(&id)),
+        if let Some(v) = value {
+            drop(self.strings.insert(id, v));
+        } else {
+            drop(self.strings.remove(&id));
+            let _ = self.tabbed_away.remove(&id);
         }
     }
 

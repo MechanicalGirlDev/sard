@@ -170,3 +170,9 @@ suboptimal_flops = "allow"
 redundant_pub_crate = "allow"
 # Renderer functions are intrinsically long (pipeline setup, draw paths)
 too_many_lines = "allow"
+
+# Runs the window loop on the main thread; skips itself without an X server.
+[[test]]
+name = "held_enter"
+harness = false
+required-features = ["window"]
