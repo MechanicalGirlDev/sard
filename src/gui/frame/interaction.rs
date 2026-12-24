@@ -50,6 +50,7 @@ impl Gui {
             self.press_claimed[0] = true;
             self.active = Some(id);
             self.active_layer = self.layer;
+            self.active_widget = Some(id);
             r.double_clicked = self.double_click;
         }
         if hovered
@@ -59,9 +60,11 @@ impl Gui {
         {
             r.secondary_clicked = true;
         }
-        let capture_allowed = self.layer == LAYER_POPUP
-            || (self.modal.is_none() && !self.modal_blocked_frame && self.popups_prev.is_empty());
+        let capture_allowed =
+            self.layer == LAYER_POPUP || (!self.keys_blocked() && self.popups_prev.is_empty());
         if self.active == Some(id) && self.active_layer == self.layer && capture_allowed {
+            self.active_widget = Some(id);
+            self.active_seen = true;
             self.wants_pointer = true;
             if self.down[0] {
                 r.dragged = sense.drag;
@@ -127,6 +130,11 @@ impl Gui {
     }
 
     /// Take the pointer capture for `id` (e.g. a splitter starting a drag).
+    ///
+    /// A widget's capture, taken or kept by [`Self::interact`], ends with a frame in
+    /// which `id` does not interact: hidden, disabled or covered. The button has to come
+    /// up before that press can act again. A capture for an id that never interacts
+    /// lasts until the button is up, and is the caller's to drop.
     pub fn set_active(&mut self, id: Id) {
         self.active = Some(id);
         self.active_layer = self.layer;

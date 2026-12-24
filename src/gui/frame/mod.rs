@@ -69,6 +69,12 @@ pub struct Gui {
     hover: Option<Id>,
     active: Option<Id>,
     active_layer: usize,
+    /// The id that took or kept the capture through [`Gui::interact`] in this press, and
+    /// whether it did in the last frame. A capture nothing interacts for is by hand.
+    active_widget: Option<Id>,
+    active_seen: bool,
+    /// The press still held lost its capture: it started on the GUI all the same.
+    press_spent: bool,
     focus: Option<Id>,
     focus_next: Option<Id>,
     /// Frames begun, to tell a field drawn last frame from one that was away.
@@ -155,6 +161,9 @@ impl Gui {
             hover: None,
             active: None,
             active_layer: LAYER_BASE,
+            active_widget: None,
+            active_seen: false,
+            press_spent: false,
             focus: None,
             focus_next: None,
             frame: 0,

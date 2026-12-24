@@ -565,6 +565,8 @@ impl Ui<'_> {
         let drag_id = root_id.with("drag");
         let dragging: Option<String> = self.gui().string(drag_id).cloned();
         let mut pressed_tab: Option<(String, u32)> = None;
+        // Whether the tab being dragged still has the pointer.
+        let mut carried = false;
         let mut drop_target: Option<DropTarget> = None;
         let mouse = self.gui().mouse();
         let tab_font = style.font_size_small;
@@ -674,6 +676,7 @@ impl Ui<'_> {
                     tab
                 };
                 let r = self.interact(strip_id.with(&names[i]), interact, Sense::DRAG);
+                carried |= dragging.as_ref() == Some(&names[i]) && (r.dragged || r.drag_released);
                 response.tabs.push((names[i].clone(), visible));
                 if r.pressed {
                     new_active = i;
@@ -843,7 +846,7 @@ impl Ui<'_> {
             self.gui().set_string(drag_id, Some(name));
             self.gui().set_vec2(drag_id, Some(mouse));
         }
-        if let Some(name) = dragging {
+        if let Some(name) = dragging.filter(|_| carried) {
             let moved = self
                 .gui()
                 .vec2(drag_id)

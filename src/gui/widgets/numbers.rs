@@ -133,10 +133,6 @@ impl Ui<'_> {
             self.begin_number_edit(edit_id, state_id, *value, decimals);
         }
         if let Some(mut buf) = self.gui().string(edit_id).cloned() {
-            // A field being typed into is not being dragged.
-            if self.gui().is_active(id) {
-                self.gui().clear_active();
-            }
             let t = self.text_field(edit_id, &mut buf, size, "", false);
             let focused = self.gui().has_focus(edit_id);
             let state = self.gui().scalar(state_id);
@@ -223,12 +219,6 @@ impl Ui<'_> {
                 rejected,
                 blurred,
             };
-        }
-        // A drag does not go on through a spell in which the field could not be used. The
-        // old capture goes before this frame's input is read, so that it moves nothing,
-        // while a press made now takes a new one.
-        if interrupted && self.gui().is_active(id) {
-            self.gui().clear_active();
         }
         let r = self.allocate_response(size, Sense::DRAG, id);
         let enabled = self.enabled();
