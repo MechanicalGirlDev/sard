@@ -3,6 +3,8 @@
 use glam::Vec2;
 
 use super::{Gui, Id, Rect};
+#[cfg(test)]
+use super::{LAYER_BASE, LAYER_POPUP};
 use crate::window::event::{Event, ImeEvent};
 use crate::window::{drop_echoes, ImeFilter, ImeRequest};
 
@@ -204,5 +206,106 @@ impl Gui {
             layer,
             popup: None,
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::WgpuContext;
+
+    const CARET: Rect = Rect {
+        min: Vec2::new(10.0, 20.0),
+        max: Vec2::new(11.0, 34.0),
+    };
+
+    /// A GUI in a 400 x 200 window whose one field has asked.
+    fn asked() -> anyhow::Result<Gui> {
+        let ctx = WgpuContext::new_blocking(None)?;
+        let mut gui = Gui::new(&ctx, wgpu::TextureFormat::Rgba8Unorm);
+        gui.begin_frame(&[], 400, 200, 0.016);
+        gui.request_ime(Id::new("field"), CARET);
+        Ok(gui)
+    }
+
+    fn position(gui: &Gui) -> Option<(f32, f32)> {
+        gui.ime_request().map(|request| request.position)
+    }
+
+    #[test]
+    fn a_request_older_than_a_paint_scope_does_not_move_with_it() -> anyhow::Result<()> {
+        let mut gui = asked()?;
+        let scope = gui.begin_paint_scope();
+        gui.end_paint_scope(scope, Vec2::new(5.0, 7.0));
+        anyhow::ensure!(position(&gui) == Some((10.0, 20.0)), "{:?}", position(&gui));
+        // One made inside the scope does.
+        let ctx = WgpuContext::new_blocking(None)?;
+        let mut gui = Gui::new(&ctx, wgpu::TextureFormat::Rgba8Unorm);
+        gui.begin_frame(&[], 400, 200, 0.016);
+        let scope = gui.begin_paint_scope();
+        gui.request_ime(Id::new("field"), CARET);
+        gui.end_paint_scope(scope, Vec2::new(5.0, 7.0));
+        anyhow::ensure!(position(&gui) == Some((15.0, 27.0)), "{:?}", position(&gui));
+        Ok(())
+    }
+
+    #[test]
+    fn only_the_paint_that_holds_the_request_moves_it() -> anyhow::Result<()> {
+        let by = Vec2::new(5.0, 7.0);
+        let still = Some((10.0, 20.0));
+        let moved = Some((15.0, 27.0));
+        let mut gui = asked()?;
+        gui.move_ime(LAYER_POPUP, None, by, None);
+        anyhow::ensure!(position(&gui) == still, "another layer");
+        gui.move_ime(LAYER_BASE, Some(0), by, None);
+        anyhow::ensure!(position(&gui) == still, "a popup");
+        gui.move_ime(LAYER_BASE, None, by, None);
+        anyhow::ensure!(position(&gui) == moved, "its own layer");
+
+        let mut gui = asked()?;
+        gui.give_ime_to_popup(1);
+        gui.move_ime(LAYER_BASE, None, by, None);
+        anyhow::ensure!(position(&gui) == still, "the body under the popup");
+        gui.move_ime(LAYER_POPUP, Some(0), by, None);
+        anyhow::ensure!(position(&gui) == still, "another popup");
+        gui.move_ime(LAYER_POPUP, Some(1), by, None);
+        anyhow::ensure!(position(&gui) == moved, "its popup");
+        Ok(())
+    }
+
+    #[test]
+    fn the_enclosing_clip_stays_where_it_is() -> anyhow::Result<()> {
+        // The field's own clip moves with it; the one around the moved paint does not.
+        let own = Rect::new(0.0, 0.0, 400.0, 40.0);
+        for (outer, shown) in [
+            (Rect::new(0.0, 0.0, 400.0, 100.0), true),
+            (Rect::new(0.0, 0.0, 400.0, 50.0), false),
+        ] {
+            let ctx = WgpuContext::new_blocking(None)?;
+            let mut gui = Gui::new(&ctx, wgpu::TextureFormat::Rgba8Unorm);
+            gui.begin_frame(&[], 400, 200, 0.016);
+            gui.push_clip(own);
+            gui.request_ime(Id::new("field"), CARET);
+            gui.pop_clip();
+            gui.move_ime(LAYER_BASE, None, Vec2::new(0.0, 40.0), Some(outer));
+            anyhow::ensure!(gui.ime_request().is_some() == shown, "{outer:?}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_caret_outside_the_window_asks_for_no_ime() -> anyhow::Result<()> {
+        for offset in [
+            Vec2::new(-20.0, 0.0),
+            Vec2::new(400.0, 0.0),
+            Vec2::new(0.0, -40.0),
+            Vec2::new(0.0, 200.0),
+        ] {
+            let mut gui = asked()?;
+            gui.move_ime(LAYER_BASE, None, offset, None);
+            // Its own clip moved along, so only the window is left to hide it.
+            anyhow::ensure!(gui.ime_request().is_none(), "{offset}");
+        }
+        Ok(())
     }
 }
