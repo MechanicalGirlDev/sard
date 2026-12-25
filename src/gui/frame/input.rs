@@ -17,6 +17,10 @@ impl Gui {
         self.time += dt;
         self.frame += 1;
         self.pressed = [false; 3];
+        // The button came up last frame and nothing took the release. A capture taken by
+        // hand since that frame began may be for the press that comes now.
+        let taken_by_hand = core::mem::take(&mut self.taken_by_hand);
+        let over = !taken_by_hand && self.released[0] && !self.down[0];
         self.released = [false; 3];
         self.press_claimed = [false; 3];
         for (origin, down) in self.press_origin.iter_mut().zip(self.down) {
@@ -31,6 +35,17 @@ impl Gui {
         self.double_click = false;
         self.modal_dismissal = None;
         self.modal_blocked_frame = false;
+
+        // A press is a widget's only while the widget is there to take it, every frame.
+        if self.active.is_some() && self.active == self.active_widget && !self.active_seen {
+            self.active = None;
+            self.press_spent = true;
+        }
+        self.active_seen = false;
+        if over {
+            self.active = None;
+            self.active_widget = None;
+        }
 
         for event in events {
             match event {
@@ -155,9 +170,13 @@ impl Gui {
         // complete); anything still active with the button up is stale.
         if !self.down[0] && !self.released[0] {
             self.active = None;
+            self.active_widget = None;
+        }
+        if self.pressed[0] || (!self.down[0] && !self.released[0]) {
+            self.press_spent = false;
         }
         self.hover = None;
-        self.wants_pointer = self.active.is_some();
+        self.wants_pointer = self.active.is_some() || self.press_spent;
         self.wants_keyboard = false;
         self.tooltip = None;
         self.cursor = Cursor::Default;
@@ -364,7 +383,12 @@ impl Gui {
         self.text_input.cancel();
     }
 
-    /// Whether a modal or popup keeps the keyboard from what is being built.
+    /// The number of this frame.
+    pub(crate) fn frame(&self) -> u64 {
+        self.frame
+    }
+
+    /// Whether a modal or popup covers what is being built.
     pub(crate) fn keys_blocked(&self) -> bool {
         // A popup counts from the frame it is opened in, before it has been drawn; an
         // `open` flag that no popup answers to does not.

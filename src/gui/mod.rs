@@ -36,6 +36,8 @@ mod types;
 mod widgets;
 
 #[cfg(all(test, feature = "window"))]
+mod capture_tests;
+#[cfg(all(test, feature = "window"))]
 mod stale_input_tests;
 #[cfg(all(test, feature = "window"))]
 mod tests;
