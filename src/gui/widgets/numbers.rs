@@ -242,7 +242,13 @@ impl Ui<'_> {
             };
         }
         self.gui().idle_focus(edit_id);
-        let r = self.allocate_response(size, Sense::DRAG, id);
+        let mut r = self.allocate_response(size, Sense::DRAG, id);
+        // A popup opened in this frame is not drawn yet, so `interact` does not know of
+        // it. The capture stays: one that is never drawn costs the drag this frame only.
+        if blocked {
+            r.dragged = false;
+            r.drag_released = false;
+        }
         let enabled = self.enabled();
         if usable {
             self.gui().tab_stop(edit_id, r.rect, enabled);

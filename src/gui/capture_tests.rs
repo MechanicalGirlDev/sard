@@ -3,8 +3,8 @@
 use glam::Vec2;
 
 use super::{
-    DockNode, DockPanels, DockTree, Gui, Id, ModalPolicy, Range, Rect, ScrollState, Sense,
-    TreeDrag, Ui,
+    DockNode, DockPanels, DockTree, Gui, Id, ModalPolicy, NumberCommit, Range, Rect, ScrollState,
+    Sense, TreeDrag, Ui,
 };
 use crate::{
     window::event::{Event, Modifiers, MouseButton},
@@ -37,6 +37,11 @@ fn motion(from: Vec2, to: Vec2) -> Event {
         handled: false,
     }
 }
+
+const ENTER_ONLY: NumberCommit = NumberCommit {
+    on_tab: false,
+    on_blur: false,
+};
 
 const WIDGETS: usize = 4;
 const SLIDER: usize = 0;
@@ -74,6 +79,10 @@ struct Rig {
     popup: bool,
     rects: [Rect; WIDGETS],
     ids: [Id; WIDGETS],
+    commit: NumberCommit,
+    late_popup: bool,
+    /// Whether the number field reported a drag or its release.
+    number_live: bool,
 }
 
 impl Rig {
@@ -90,6 +99,9 @@ impl Rig {
             popup: false,
             rects: [Rect::new(0.0, 0.0, 0.0, 0.0); WIDGETS],
             ids: [Id::new("unset"); WIDGETS],
+            commit: NumberCommit::default(),
+            late_popup: false,
+            number_live: false,
         };
         rig.frame(&[]);
         rig
@@ -107,8 +119,12 @@ impl Rig {
         let popup = Id::new("popup");
         self.gui.set_open(popup, self.popup);
         self.gui.begin_frame(events, 400, 300, self.dt);
+        if self.late_popup {
+            self.gui.set_open(popup, true);
+        }
         self.clicked = false;
         self.steered = false;
+        self.number_live = false;
         {
             let mut ui = self.gui.root();
             for i in 0..WIDGETS {
@@ -121,7 +137,14 @@ impl Rig {
                 ui.set_next_width(100.0);
                 let r = match i {
                     SLIDER => ui.slider(&mut self.slider, Range::new(0.0, 100.0)),
-                    DRAG => ui.drag_value(&mut self.drag, 0.1, Range::new(-100.0, 100.0), 1),
+                    DRAG => {
+                        let range = Range::new(-100.0, 100.0);
+                        let r = ui
+                            .drag_value_edit_with(&mut self.drag, 0.1, range, 1, self.commit)
+                            .response;
+                        self.number_live = r.dragged || r.drag_released;
+                        r
+                    }
                     REGION => {
                         let id = ui.make_id("pad");
                         let r = ui.allocate_response(Vec2::new(100.0, 22.0), Sense::DRAG, id);
@@ -658,7 +681,8 @@ fn a_capture_taken_by_hand_before_a_press_keeps_the_press_to_itself() -> anyhow:
     Ok(())
 }
 
-/// Only a popup that is really drawn interrupts.
+/// Only a popup that is really drawn interrupts. A number field cannot tell in the frame
+/// one is opened, and waits that frame out.
 #[test]
 fn an_open_flag_no_popup_answers_to_interrupts_no_drag() -> anyhow::Result<()> {
     let ctx = WgpuContext::new_blocking(None)?;
@@ -675,10 +699,20 @@ fn an_open_flag_no_popup_answers_to_interrupts_no_drag() -> anyhow::Result<()> {
             rig.frame(&[motion(at, to)]);
             at = to;
             anyhow::ensure!(
-                rig.values() != before || widget == REGION && rig.steered,
+                if widget == DRAG {
+                    rig.values() == before
+                } else {
+                    rig.values() != before || widget == REGION && rig.steered
+                },
                 "widget {widget} step {step}: {before:?}"
             );
         }
+        rig.frame(&[]);
+        anyhow::ensure!(
+            widget != DRAG || (rig.drag - 3.2).abs() < 1e-4,
+            "{}",
+            rig.drag
+        );
     }
     Ok(())
 }
@@ -1172,5 +1206,70 @@ fn taking_what_a_drag_holds_again_leaves_it_the_drags() -> anyhow::Result<()> {
     rig.frame(&[]);
     rig.frame(&[]);
     anyhow::ensure!(!rig.gui.is_active(id));
+    Ok(())
+}
+
+/// The popup is open but not drawn yet, so nothing covers the field as far as `interact`
+/// knows: the field must not act on this frame's input all the same.
+#[test]
+fn a_popup_opened_before_a_held_number_field_takes_that_frames_input() -> anyhow::Result<()> {
+    let ctx = WgpuContext::new_blocking(None)?;
+    let mut failed = Vec::new();
+    for commit in [NumberCommit::default(), ENTER_ONLY] {
+        for late in [false, true] {
+            for released in [false, true] {
+                let mut rig = Rig::new(&ctx);
+                rig.commit = commit;
+                let from = rig.at(DRAG);
+                let (near, far) = (from + Vec2::new(10.0, 0.0), from + Vec2::new(30.0, 0.0));
+                rig.frame(&[press(from)]);
+                rig.frame(&[motion(from, near)]);
+                let held = rig.drag;
+                if late {
+                    rig.late_popup = true;
+                } else {
+                    rig.popup = true;
+                }
+                rig.frame(&[if released {
+                    release(far)
+                } else {
+                    motion(near, far)
+                }]);
+                let live = rig.number_live;
+                // Drawn from that frame on, then closed: the drag is over.
+                rig.late_popup = false;
+                rig.popup = true;
+                rig.frame(&[]);
+                rig.popup = false;
+                rig.frame(&[]);
+                rig.frame(&[motion(near, far)]);
+                let draft = rig.gui.string(rig.ids[DRAG].with("edit")).cloned();
+                if rig.drag != held || live || draft.is_some() {
+                    failed.push(format!(
+                        "{commit:?} late {late} released {released}: {held} -> {}, \
+                         reported {live}, draft {draft:?}",
+                        rig.drag
+                    ));
+                }
+            }
+        }
+    }
+    anyhow::ensure!(failed.is_empty(), "{failed:#?}");
+    Ok(())
+}
+
+/// A popup that is never drawn costs a held number field one frame, not the drag.
+#[test]
+fn a_number_drag_waits_one_frame_for_a_popup_and_goes_on_without_it() -> anyhow::Result<()> {
+    let ctx = WgpuContext::new_blocking(None)?;
+    let mut rig = Rig::new(&ctx);
+    let from = rig.at(DRAG);
+    let to = from + Vec2::new(30.0, 0.0);
+    rig.frame(&[press(from)]);
+    rig.gui.set_open(Id::new("never drawn"), true);
+    rig.frame(&[motion(from, to)]);
+    anyhow::ensure!(rig.drag == 0.0, "in the frame it is opened: {}", rig.drag);
+    rig.frame(&[]);
+    anyhow::ensure!(rig.drag == 3.0 && rig.number_live, "after it: {}", rig.drag);
     Ok(())
 }
