@@ -73,6 +73,8 @@ pub struct Gui {
     /// the last frame. A click's capture, or one by hand, is not cut.
     active_widget: Option<Id>,
     active_seen: bool,
+    /// [`Gui::set_active`] was called since the frame began.
+    taken_by_hand: bool,
     /// The press still held lost its capture: it started on the GUI all the same.
     press_spent: bool,
     focus: Option<Id>,
@@ -167,6 +169,7 @@ impl Gui {
             active_layer: LAYER_BASE,
             active_widget: None,
             active_seen: false,
+            taken_by_hand: false,
             press_spent: false,
             focus: None,
             focus_idle: false,

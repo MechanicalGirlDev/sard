@@ -138,6 +138,15 @@ impl Gui {
     /// button has to come up before that press can act again. Any other capture, a
     /// click's included, lasts until the button is up, and is the caller's to drop.
     pub fn set_active(&mut self, id: Id) {
+        // A drag's hold on `id` outlives this call while the drag still has it, or gives
+        // back the press it took in this frame. Otherwise the capture is one by hand.
+        let up = self.released[0] && !self.down[0];
+        let held = self.active == Some(id) && !up;
+        let given_back = self.press_claimed[0] && self.active_widget == Some(id);
+        if !held && !given_back {
+            self.active_widget = None;
+        }
+        self.taken_by_hand = true;
         self.active = Some(id);
         self.active_layer = self.layer;
     }

@@ -73,6 +73,7 @@ struct Rig {
     hidden: [bool; WIDGETS],
     popup: bool,
     rects: [Rect; WIDGETS],
+    ids: [Id; WIDGETS],
 }
 
 impl Rig {
@@ -88,6 +89,7 @@ impl Rig {
             hidden: [false; WIDGETS],
             popup: false,
             rects: [Rect::new(0.0, 0.0, 0.0, 0.0); WIDGETS],
+            ids: [Id::new("unset"); WIDGETS],
         };
         rig.frame(&[]);
         rig
@@ -117,24 +119,22 @@ impl Rig {
                 ui.set_enabled(self.enabled[i]);
                 ui.set_next_id(("w", i));
                 ui.set_next_width(100.0);
-                self.rects[i] = match i {
-                    SLIDER => ui.slider(&mut self.slider, Range::new(0.0, 100.0)).rect,
-                    DRAG => {
-                        ui.drag_value(&mut self.drag, 0.1, Range::new(-100.0, 100.0), 1)
-                            .rect
-                    }
+                let r = match i {
+                    SLIDER => ui.slider(&mut self.slider, Range::new(0.0, 100.0)),
+                    DRAG => ui.drag_value(&mut self.drag, 0.1, Range::new(-100.0, 100.0), 1),
                     REGION => {
                         let id = ui.make_id("pad");
                         let r = ui.allocate_response(Vec2::new(100.0, 22.0), Sense::DRAG, id);
                         self.steered = r.pressed || r.dragged;
-                        r.rect
+                        r
                     }
                     _ => {
                         let r = ui.button("go");
                         self.clicked = r.clicked;
-                        r.rect
+                        r
                     }
                 };
+                (self.rects[i], self.ids[i]) = (r.rect, r.id);
             }
             ui.set_enabled(true);
             ui.popup(
@@ -1070,5 +1070,107 @@ fn a_tree_begun_twice_in_a_frame_keeps_its_drag() -> anyhow::Result<()> {
         handled: false,
     }]);
     anyhow::ensure!(frame(&[release(to)]));
+    Ok(())
+}
+
+/// A capture by hand is spared the one frame it is taken before, no longer.
+#[test]
+fn a_release_nothing_took_is_cleared_after_a_capture_by_hand() -> anyhow::Result<()> {
+    let ctx = WgpuContext::new_blocking(None)?;
+    let mut rig = Rig::new(&ctx);
+    let (button, slider) = (rig.at(BUTTON), rig.at(SLIDER));
+    rig.gui.set_active(Id::new("other"));
+    rig.frame(&[]);
+    rig.frame(&[press(button)]);
+    rig.hidden = [true; WIDGETS];
+    rig.frame(&[release(button)]);
+    rig.hidden = [false; WIDGETS];
+    rig.frame(&[press(slider)]);
+    anyhow::ensure!(rig.slider == 50.0, "{}", rig.slider);
+    Ok(())
+}
+
+/// A drag's capture that has ended leaves nothing on the next one taken by hand under
+/// the same id, whenever it is taken.
+#[test]
+fn a_capture_taken_by_hand_after_a_drag_is_not_that_drags() -> anyhow::Result<()> {
+    let ctx = WgpuContext::new_blocking(None)?;
+    let away = Vec2::new(390.0, 290.0);
+    let mut failed = Vec::new();
+    for widget in [SLIDER, DRAG, REGION] {
+        for case in [
+            "between the release and the press",
+            "as the press comes with the release",
+            "a frame after the two",
+            "after clear_active",
+            "after a release nothing took",
+            "in the frame of the next press",
+        ] {
+            let mut rig = Rig::new(&ctx);
+            let (from, id) = (rig.at(widget), rig.ids[widget]);
+            rig.frame(&[press(from)]);
+            match case {
+                "between the release and the press" => {
+                    rig.frame(&[release(from)]);
+                    rig.gui.set_active(id);
+                    rig.hidden = [true; WIDGETS];
+                    rig.frame(&[press(away)]);
+                }
+                "as the press comes with the release" => {
+                    rig.frame(&[release(from), press(away)]);
+                    rig.gui.set_active(id);
+                    rig.hidden = [true; WIDGETS];
+                }
+                "a frame after the two" => {
+                    rig.frame(&[release(from), press(away)]);
+                    rig.hidden = [true; WIDGETS];
+                    rig.frame(&[]);
+                    rig.gui.set_active(id);
+                }
+                "after clear_active" => {
+                    rig.frame(&[]);
+                    rig.gui.clear_active();
+                    rig.gui.set_active(id);
+                    rig.hidden = [true; WIDGETS];
+                }
+                "after a release nothing took" => {
+                    rig.hidden = [true; WIDGETS];
+                    rig.frame(&[release(from)]);
+                    rig.gui.set_active(id);
+                    rig.frame(&[press(away)]);
+                }
+                _ => {
+                    rig.frame(&[release(from)]);
+                    rig.hidden = [true; WIDGETS];
+                    rig.frame(&[press(away)]);
+                    rig.gui.set_active(id);
+                }
+            }
+            for held in 0..5 {
+                rig.frame(&[]);
+                if !rig.gui.is_active(id) {
+                    failed.push(format!("widget {widget}, {case}: gone after {held} frames"));
+                    break;
+                }
+            }
+        }
+    }
+    anyhow::ensure!(failed.is_empty(), "{failed:#?}");
+    Ok(())
+}
+
+/// Taking again what a drag holds does not make it a capture by hand.
+#[test]
+fn taking_what_a_drag_holds_again_leaves_it_the_drags() -> anyhow::Result<()> {
+    let ctx = WgpuContext::new_blocking(None)?;
+    let mut rig = Rig::new(&ctx);
+    let (from, id) = (rig.at(SLIDER), rig.ids[SLIDER]);
+    rig.frame(&[press(from)]);
+    rig.frame(&[]);
+    rig.gui.set_active(id);
+    rig.hidden = [true; WIDGETS];
+    rig.frame(&[]);
+    rig.frame(&[]);
+    anyhow::ensure!(!rig.gui.is_active(id));
     Ok(())
 }

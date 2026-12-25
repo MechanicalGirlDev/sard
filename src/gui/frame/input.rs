@@ -17,8 +17,10 @@ impl Gui {
         self.time += dt;
         self.frame += 1;
         self.pressed = [false; 3];
-        // The button came up last frame and nothing took the release.
-        let over = self.released[0] && !self.down[0];
+        // The button came up last frame and nothing took the release. A capture taken by
+        // hand since that frame began may be for the press that comes now.
+        let taken_by_hand = core::mem::take(&mut self.taken_by_hand);
+        let over = !taken_by_hand && self.released[0] && !self.down[0];
         self.released = [false; 3];
         self.press_claimed = [false; 3];
         for (origin, down) in self.press_origin.iter_mut().zip(self.down) {
